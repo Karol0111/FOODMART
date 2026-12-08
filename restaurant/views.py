@@ -48,11 +48,11 @@ def revenue_of(order_queryset):
 
 def home(request):
     categories = Category.objects.filter(is_active=True)[:6]
-    featured_items = FoodItem.objects.filter(is_available=True, is_featured=True)[:8]
+    featured_items = FoodItem.objects.filter(is_available=True, stock_quantity__gt=0, is_featured=True)[:8]
     if not featured_items.exists():
-        featured_items = FoodItem.objects.filter(is_available=True)[:8]
+        featured_items = FoodItem.objects.filter(is_available=True, stock_quantity__gt=0)[:8]
     
-    total_food_count = FoodItem.objects.filter(is_available=True).count()
+    total_food_count = FoodItem.objects.filter(is_available=True, stock_quantity__gt=0).count()
     tables = RestaurantTable.objects.filter(is_active=True)
 
     context = {
@@ -66,7 +66,7 @@ def home(request):
 
 def menu(request):
     categories = Category.objects.filter(is_active=True)
-    items = FoodItem.objects.filter(is_available=True)
+    items = FoodItem.objects.filter(is_available=True, stock_quantity__gt=0)
 
     # Search query
     query = request.GET.get('q', '').strip()
@@ -108,8 +108,10 @@ def menu(request):
 
 
 def food_detail(request, pk):
-    item = get_object_or_404(FoodItem, pk=pk)
-    related_items = FoodItem.objects.filter(category=item.category, is_available=True).exclude(pk=item.pk)[:4]
+    item = get_object_or_404(FoodItem, pk=pk, is_available=True, stock_quantity__gt=0)
+    related_items = FoodItem.objects.filter(
+        category=item.category, is_available=True, stock_quantity__gt=0
+    ).exclude(pk=item.pk)[:4]
     return render(request, 'restaurant/food_detail.html', {'item': item, 'related_items': related_items})
 
 
@@ -117,8 +119,43 @@ def food_detail(request, pk):
 # CART SYSTEM (SESSION-BASED)
 # ==========================================
 
-def cart_view(request):
+def _prune_unavailable_cart_items(request):
+    """
+    Validate session cart items against FoodItem.is_available and stock_quantity in the database.
+    Removes any unavailable/out-of-stock or missing items and returns (cleaned_cart, removed_names, available_items_by_id).
+    """
     cart = request.session.get('cart', {})
+    if not cart:
+        return cart, [], {}
+
+    valid_pks = [int(k) for k in cart.keys() if str(k).isdigit()]
+    foods_by_pk = FoodItem.objects.in_bulk(valid_pks)
+    available_items_by_id = {}
+    removed_names = []
+    cleaned_cart = {}
+
+    for item_id_str, item_data in cart.items():
+        pk = int(item_id_str) if str(item_id_str).isdigit() else None
+        food_item = foods_by_pk.get(pk) if pk is not None else None
+        if food_item is None or not food_item.is_available or food_item.stock_quantity <= 0:
+            removed_names.append(food_item.name if food_item else item_data.get('name', 'Item'))
+        else:
+            cleaned_cart[item_id_str] = item_data
+            available_items_by_id[item_id_str] = food_item
+
+    if removed_names:
+        request.session['cart'] = cleaned_cart
+
+    return cleaned_cart, removed_names, available_items_by_id
+
+
+def cart_view(request):
+    cart, removed_names, _ = _prune_unavailable_cart_items(request)
+    if removed_names:
+        messages.warning(
+            request,
+            f"Unavailable item(s) were removed from your cart: {', '.join(removed_names)}."
+        )
     cart_items = []
     subtotal = Decimal('0.00')
 
@@ -149,31 +186,70 @@ def cart_view(request):
     return render(request, 'restaurant/cart.html', context)
 
 
+def _cart_quantity_error(item, desired_qty):
+    """Return a clear error message if desired_qty violates stock or min/max order limits."""
+    if not item.is_available or item.stock_quantity <= 0:
+        return f"'{item.name}' is currently Out of Stock."
+    if desired_qty < item.minimum_order_quantity:
+        return f"Minimum order quantity for '{item.name}' is {item.minimum_order_quantity}."
+    if desired_qty > item.maximum_order_quantity:
+        return f"Maximum order quantity for '{item.name}' is {item.maximum_order_quantity}."
+    if desired_qty > item.stock_quantity:
+        return f"Only {item.stock_quantity} left in stock for '{item.name}'."
+    return None
+
+
 def add_to_cart(request, pk):
     item = get_object_or_404(FoodItem, pk=pk)
-    qty = int(request.POST.get('quantity', 1)) if request.method == 'POST' else 1
+    is_ajax = request.headers.get('x-requested-with') == 'XMLHttpRequest'
+
+    if not item.is_available or item.stock_quantity <= 0:
+        cart = request.session.get('cart', {})
+        item_id_str = str(item.id)
+        if item_id_str in cart:
+            del cart[item_id_str]
+            request.session['cart'] = cart
+        err_msg = f"'{item.name}' is currently Out of Stock and cannot be added to your cart."
+        if is_ajax:
+            return JsonResponse({'success': False, 'message': err_msg}, status=400)
+        messages.error(request, err_msg)
+        return redirect(request.POST.get('next') or 'menu')
+
+    try:
+        qty = int(request.POST.get('quantity', item.minimum_order_quantity)) if request.method == 'POST' else item.minimum_order_quantity
+    except (TypeError, ValueError):
+        qty = item.minimum_order_quantity
     if qty < 1:
         qty = 1
 
-    cart = request.session.get('cart', {})
+    cart, _, _ = _prune_unavailable_cart_items(request)
     item_id_str = str(item.id)
+    existing_qty = int(cart[item_id_str]['quantity']) if item_id_str in cart else 0
+    new_qty = existing_qty + qty
+
+    qty_error = _cart_quantity_error(item, new_qty)
+    if qty_error:
+        if is_ajax:
+            return JsonResponse({'success': False, 'message': qty_error}, status=400)
+        messages.error(request, qty_error)
+        return redirect(request.POST.get('next') or request.META.get('HTTP_REFERER') or 'menu')
 
     if item_id_str in cart:
-        cart[item_id_str]['quantity'] += qty
+        cart[item_id_str]['quantity'] = new_qty
     else:
         cart[item_id_str] = {
             'name': item.name,
             'price': str(item.price),
             'image_url': item.image_url,
             'is_veg': item.is_veg,
-            'quantity': qty,
+            'quantity': new_qty,
         }
 
     request.session['cart'] = cart
     messages.success(request, f"Added {item.name} to your cart!")
 
     # Check if AJAX or return to referer
-    if request.headers.get('x-requested-with') == 'XMLHttpRequest':
+    if is_ajax:
         return JsonResponse({
             'success': True,
             'cart_count': sum(int(x['quantity']) for x in cart.values()),
@@ -190,16 +266,48 @@ def update_cart(request, pk):
     action = request.POST.get('action')
 
     if item_id_str in cart:
-        if action == 'increase':
-            cart[item_id_str]['quantity'] += 1
-        elif action == 'decrease':
-            cart[item_id_str]['quantity'] -= 1
-            if cart[item_id_str]['quantity'] <= 0:
-                del cart[item_id_str]
-        elif action == 'remove':
+        if action == 'remove':
             del cart[item_id_str]
+            request.session['cart'] = cart
+        else:
+            food_item = FoodItem.objects.filter(pk=pk).first()
+            if food_item is None or not food_item.is_available or food_item.stock_quantity <= 0:
+                item_name = food_item.name if food_item else cart[item_id_str].get('name', 'Item')
+                del cart[item_id_str]
+                request.session['cart'] = cart
+                messages.error(
+                    request,
+                    f"'{item_name}' is currently Out of Stock and was removed from your cart."
+                )
+            else:
+                current_qty = int(cart[item_id_str].get('quantity', 1))
+                if action == 'increase':
+                    new_qty = current_qty + 1
+                    err = _cart_quantity_error(food_item, new_qty)
+                    if err:
+                        messages.warning(request, err)
+                    else:
+                        cart[item_id_str]['quantity'] = new_qty
+                elif action == 'decrease':
+                    new_qty = current_qty - 1
+                    if new_qty <= 0:
+                        del cart[item_id_str]
+                    elif new_qty < food_item.minimum_order_quantity:
+                        messages.warning(
+                            request,
+                            f"Minimum order quantity for '{food_item.name}' is {food_item.minimum_order_quantity}. Use the remove button to delete it."
+                        )
+                    else:
+                        cart[item_id_str]['quantity'] = new_qty
+                request.session['cart'] = cart
 
-    request.session['cart'] = cart
+    _, removed_names, _ = _prune_unavailable_cart_items(request)
+    if removed_names:
+        messages.warning(
+            request,
+            f"Unavailable item(s) were removed from your cart: {', '.join(removed_names)}."
+        )
+
     return redirect('cart')
 
 
@@ -226,7 +334,14 @@ def clear_cart(request):
 
 @login_required
 def checkout(request):
-    cart = request.session.get('cart', {})
+    cart, removed_names, available_items = _prune_unavailable_cart_items(request)
+    if removed_names:
+        messages.error(
+            request,
+            f"Checkout cannot include unavailable item(s): {', '.join(removed_names)}. They have been removed from your cart."
+        )
+        return redirect('cart' if cart else 'menu')
+
     if not cart:
         messages.warning(request, "Your cart is empty. Please add items before checking out.")
         return redirect('menu')
@@ -247,6 +362,30 @@ def checkout(request):
             paid_now = payment_method in ('CARD', 'UPI')   # payment simulation
 
             with transaction.atomic():
+                # Re-validate availability, stock, and order quantity limits inside the transaction.
+                cart, tx_removed, _ = _prune_unavailable_cart_items(request)
+                if tx_removed or not cart:
+                    if tx_removed:
+                        messages.error(
+                            request,
+                            f"Checkout cannot include unavailable item(s): {', '.join(tx_removed)}. They have been removed from your cart."
+                        )
+                    return redirect('cart' if cart else 'menu')
+
+                locked_foods = FoodItem.objects.select_for_update().in_bulk(
+                    [int(k) for k in cart.keys() if str(k).isdigit()]
+                )
+                for item_id, item_data in cart.items():
+                    food_item = locked_foods.get(int(item_id))
+                    qty = int(item_data.get('quantity', 1))
+                    if food_item is None:
+                        messages.error(request, "One or more items in your cart are no longer available.")
+                        return redirect('cart')
+                    qty_err = _cart_quantity_error(food_item, qty)
+                    if qty_err:
+                        messages.error(request, qty_err)
+                        return redirect('cart')
+
                 order = form.save(commit=False)
                 order.user = request.user
                 order.delivery_fee = delivery_fee
@@ -255,14 +394,22 @@ def checkout(request):
 
                 # Items first: the order total is derived from them.
                 for item_id, item_data in cart.items():
-                    food_item = FoodItem.objects.filter(pk=item_id).first()
+                    food_item = locked_foods[int(item_id)]
+                    qty = int(item_data.get('quantity', 1))
                     OrderItem.objects.create(
                         order=order,
                         food_item=food_item,
                         food_name=item_data.get('name'),
                         food_price=Decimal(str(item_data.get('price', 0))),
-                        quantity=int(item_data.get('quantity', 1)),
+                        quantity=qty,
                     )
+                    food_item.stock_quantity = max(0, food_item.stock_quantity - qty)
+                    if food_item.stock_quantity == 0:
+                        food_item.is_available = False
+                    food_item.save(update_fields=['stock_quantity', 'is_available', 'updated_at'])
+
+                order.estimated_delivery_time = order.calculate_estimated_delivery_time()
+                order.save(update_fields=['estimated_delivery_time'])
 
                 # Payment is the single source of truth for method and status.
                 p_gateway = 'UPI Payment Gateway' if payment_method == 'UPI' else ('Credit/Debit Card' if payment_method == 'CARD' else 'Cash on Delivery')
@@ -382,8 +529,29 @@ def order_history(request):
 # TABLE RESERVATION
 # ==========================================
 
+def _build_table_statuses(tables, confirmed_qs):
+    """Group upcoming admin-approved (CONFIRMED) reservations by table."""
+    confirmed_by_table = {}
+    for booking in confirmed_qs:
+        confirmed_by_table.setdefault(booking.table_id, []).append(booking)
+    return [
+        {
+            'table': table,
+            'is_reserved': table.id in confirmed_by_table,
+            'reservations': confirmed_by_table.get(table.id, []),
+        }
+        for table in tables
+    ]
+
+
 def table_reservation(request):
     tables = RestaurantTable.objects.filter(is_active=True)
+    today = timezone.localdate()
+    confirmed_qs = TableReservation.objects.filter(
+        status='CONFIRMED',
+        table__isnull=False,
+        reservation_date__gte=today,
+    ).select_related('table').order_by('reservation_date', 'reservation_time')
 
     if request.method == 'POST':
         form = TableReservationForm(request.POST)
@@ -410,12 +578,36 @@ def table_reservation(request):
             initial_data['customer_email'] = request.user.email
             if hasattr(request.user, 'profile'):
                 initial_data['customer_phone'] = request.user.profile.phone
-        initial_data['reservation_date'] = datetime.date.today()
+        initial_data['reservation_date'] = today
         form = TableReservationForm(initial=initial_data)
+
+    table_statuses = _build_table_statuses(tables, confirmed_qs)
+    confirmed_reservations_data = [
+        {
+            'table_id': r.table_id,
+            'date': r.reservation_date.strftime('%Y-%m-%d'),
+            'date_display': r.reservation_date.strftime('%b %d, %Y'),
+            'time': r.reservation_time.strftime('%H:%M'),
+            'time_display': r.reservation_time.strftime('%I:%M %p').lstrip('0'),
+        }
+        for r in confirmed_qs
+    ]
+    tables_meta = [
+        {
+            'id': t.id,
+            'table_number': t.table_number,
+            'capacity': t.capacity,
+            'location': t.location,
+        }
+        for t in tables
+    ]
 
     context = {
         'form': form,
         'tables': tables,
+        'table_statuses': table_statuses,
+        'confirmed_reservations_data': confirmed_reservations_data,
+        'tables_meta': tables_meta,
     }
     return render(request, 'restaurant/table_reservation.html', context)
 
@@ -555,6 +747,7 @@ def admin_dashboard(request):
     
     # Catalog KPIs
     total_dishes = FoodItem.objects.count()
+    available_dishes = FoodItem.objects.filter(is_available=True).count()
     total_customers = User.objects.filter(is_staff=False).count()
 
     # Recent items
@@ -579,6 +772,7 @@ def admin_dashboard(request):
         'today_reservations': today_reservations,
         'pending_reservations': pending_reservations,
         'total_dishes': total_dishes,
+        'available_dishes': available_dishes,
         'total_customers': total_customers,
         'recent_orders': recent_orders,
         'upcoming_reservations': upcoming_reservations,
@@ -592,6 +786,7 @@ def admin_dashboard(request):
 def admin_food_list(request):
     category_id = request.GET.get('category')
     diet = request.GET.get('diet')
+    availability = request.GET.get('availability', '')
     query = request.GET.get('q', '').strip()
 
     items = FoodItem.objects.all()
@@ -603,6 +798,10 @@ def admin_food_list(request):
         items = items.filter(is_veg=True)
     elif diet == 'non-veg':
         items = items.filter(is_veg=False)
+    if availability == 'available':
+        items = items.filter(is_available=True)
+    elif availability == 'unavailable':
+        items = items.filter(is_available=False)
 
     categories = Category.objects.all()
     context = {
@@ -610,6 +809,7 @@ def admin_food_list(request):
         'categories': categories,
         'selected_category': category_id,
         'selected_diet': diet,
+        'selected_availability': availability,
         'query': query,
     }
     return render(request, 'restaurant/admin_portal/food_list.html', context)
@@ -643,18 +843,81 @@ def admin_food_edit(request, pk):
 
 
 @user_passes_test(is_admin, login_url='login')
-def admin_food_delete(request, pk):
+def admin_food_toggle_availability(request, pk):
     item = get_object_or_404(FoodItem, pk=pk)
-    name = item.name
-    item.delete()
-    if request.headers.get('x-requested-with') == 'XMLHttpRequest' or request.GET.get('ajax') == '1':
-        return JsonResponse({
-            'success': True,
-            'message': f"Deleted dish '{name}'.",
-            'item_name': name,
-            'type': 'delete'
-        })
-    messages.success(request, f"Deleted dish '{name}'.")
+    if request.method == 'POST':
+        is_ajax = request.headers.get('x-requested-with') == 'XMLHttpRequest' or request.GET.get('ajax') == '1'
+        if not item.is_available and item.stock_quantity <= 0:
+            err_msg = f"Cannot mark '{item.name}' as Available while stock is 0. Please add stock first."
+            if is_ajax:
+                return JsonResponse({
+                    'success': False,
+                    'is_available': False,
+                    'stock_quantity': item.stock_quantity,
+                    'status_label': 'Out of Stock',
+                    'message': err_msg,
+                }, status=400)
+            messages.error(request, err_msg)
+            return redirect('admin_food_list')
+
+        item.is_available = not item.is_available
+        item.save(update_fields=['is_available', 'updated_at'])
+        status_label = 'Available' if item.is_available else 'Out of Stock'
+        message = f"'{item.name}' is now marked as {status_label}."
+        if is_ajax:
+            return JsonResponse({
+                'success': True,
+                'is_available': item.is_available,
+                'stock_quantity': item.stock_quantity,
+                'status_label': status_label,
+                'message': message,
+                'item_id': item.pk,
+                'item_name': item.name,
+                'type': 'toggle',
+            })
+        messages.success(request, message)
+    return redirect('admin_food_list')
+
+
+@user_passes_test(is_admin, login_url='login')
+def admin_food_update_stock(request, pk):
+    item = get_object_or_404(FoodItem, pk=pk)
+    if request.method == 'POST':
+        is_ajax = request.headers.get('x-requested-with') == 'XMLHttpRequest' or request.GET.get('ajax') == '1'
+        raw_stock = request.POST.get('stock_quantity', '').strip()
+        try:
+            new_stock = int(raw_stock)
+            if new_stock < 0:
+                raise ValueError
+        except ValueError:
+            err_msg = "Please enter a valid non-negative stock quantity."
+            if is_ajax:
+                return JsonResponse({'success': False, 'message': err_msg}, status=400)
+            messages.error(request, err_msg)
+            return redirect('admin_food_list')
+
+        item.stock_quantity = new_stock
+        if new_stock == 0:
+            item.is_available = False
+        item.save(update_fields=['stock_quantity', 'is_available', 'updated_at'])
+
+        status_label = 'Available' if item.is_available else 'Out of Stock'
+        if new_stock == 0:
+            message = f"Stock for '{item.name}' set to 0. Automatically marked as Out of Stock."
+        else:
+            message = f"Updated stock for '{item.name}' to {new_stock}."
+
+        if is_ajax:
+            return JsonResponse({
+                'success': True,
+                'stock_quantity': item.stock_quantity,
+                'is_available': item.is_available,
+                'status_label': status_label,
+                'message': message,
+                'item_id': item.pk,
+                'item_name': item.name,
+            })
+        messages.success(request, message)
     return redirect('admin_food_list')
 
 
@@ -744,16 +1007,26 @@ def admin_reservation_list(request):
     status = request.GET.get('status', '')
     date = request.GET.get('date', '')
 
-    reservations = TableReservation.objects.all()
+    reservations = TableReservation.objects.select_related('table').all()
     if status:
         reservations = reservations.filter(status=status)
     if date:
         reservations = reservations.filter(reservation_date=date)
 
+    today = timezone.localdate()
+    tables = RestaurantTable.objects.filter(is_active=True)
+    confirmed_qs = TableReservation.objects.filter(
+        status='CONFIRMED',
+        table__isnull=False,
+        reservation_date__gte=today,
+    ).select_related('table').order_by('reservation_date', 'reservation_time')
+    table_statuses = _build_table_statuses(tables, confirmed_qs)
+
     context = {
         'reservations': reservations,
         'selected_status': status,
         'selected_date': date,
+        'table_statuses': table_statuses,
     }
     return render(request, 'restaurant/admin_portal/reservation_list.html', context)
 

@@ -72,7 +72,7 @@
             </div>
             <p class="text-xs text-gray-400 font-bold uppercase tracking-wider">Menu Dishes</p>
             <p class="text-xl font-black text-gray-900">{{ total_dishes }}</p>
-            <p class="text-[10px] text-blue-600 font-semibold">Live in catalog</p>
+            <p class="text-[10px] text-blue-600 font-semibold">{{ available_dishes }} available in catalog</p>
         </div>
 
         <!-- Customers -->
@@ -242,7 +242,7 @@
                             {% else %}
                                 <span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded-md
                                     {% if res.status == 'CONFIRMED' %}bg-green-100 text-green-800{% else %}bg-gray-100 text-gray-700{% endif %}">
-                                    {{ res.status }}
+                                    {% if res.status == 'CONFIRMED' %}Reserved{% else %}{{ res.status }}{% endif %}
                                 </span>
                             {% endif %}
                         </div>

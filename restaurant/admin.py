@@ -27,10 +27,22 @@ class CategoryAdmin(admin.ModelAdmin):
 
 @admin.register(FoodItem)
 class FoodItemAdmin(admin.ModelAdmin):
-    list_display = ('name', 'category', 'price', 'is_veg', 'is_available', 'is_featured', 'preparation_time')
+    list_display = (
+        'name', 'category', 'price', 'stock_quantity',
+        'minimum_order_quantity', 'maximum_order_quantity',
+        'is_veg', 'is_available', 'is_featured', 'preparation_time',
+    )
     list_filter = ('category', 'is_veg', 'is_available', 'is_featured')
     search_fields = ('name', 'description')
-    list_editable = ('price', 'is_available', 'is_featured')
+    list_editable = ('price', 'stock_quantity', 'minimum_order_quantity', 'maximum_order_quantity', 'is_available', 'is_featured')
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def get_actions(self, request):
+        actions = super().get_actions(request)
+        actions.pop('delete_selected', None)
+        return actions
 
 
 @admin.register(RestaurantTable)

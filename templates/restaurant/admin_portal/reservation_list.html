@@ -11,6 +11,32 @@
         </div>
     </div>
 
+    <!-- Dining Table Reservation Status Grid -->
+    <div class="bg-white p-5 rounded-3xl border border-gray-200/80 shadow-xs space-y-3">
+        <div class="flex items-center justify-between">
+            <h2 class="text-sm font-bold text-gray-900">Dining Table Status (Approved Bookings)</h2>
+            <span class="text-[11px] font-semibold text-gray-400">{{ table_statuses|length }} Active Tables</span>
+        </div>
+        <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3 text-xs">
+            {% for ts in table_statuses %}
+                <div class="p-3 rounded-2xl border {% if ts.is_reserved %}bg-rose-50/70 border-rose-200{% else %}bg-emerald-50/50 border-emerald-200/80{% endif %}">
+                    <div class="flex items-center justify-between gap-1">
+                        <span class="font-black text-gray-900">{{ ts.table.table_number }}</span>
+                        <span class="px-1.5 py-0.5 rounded-full text-[9px] font-bold uppercase {% if ts.is_reserved %}bg-rose-100 text-rose-700{% else %}bg-emerald-100 text-emerald-800{% endif %}">
+                            {% if ts.is_reserved %}Reserved{% else %}Available{% endif %}
+                        </span>
+                    </div>
+                    <p class="text-[10px] text-gray-500 mt-1 truncate">{{ ts.table.capacity }} Seats • {{ ts.table.location }}</p>
+                    {% if ts.is_reserved %}
+                        <p class="text-[10px] font-semibold text-rose-700 mt-1 truncate">
+                            {{ ts.reservations.0.reservation_date|date:"M d" }} • {{ ts.reservations.0.reservation_time|time:"g:i A" }}
+                        </p>
+                    {% endif %}
+                </div>
+            {% endfor %}
+        </div>
+    </div>
+
     <!-- Filters Strip -->
     <div class="bg-white p-4 rounded-2xl border border-gray-200/80 shadow-xs flex flex-col md:flex-row gap-4 items-center justify-between text-xs">
         <form method="GET" action="{% url 'admin_reservation_list' %}" class="flex flex-wrap items-center gap-3">
@@ -93,7 +119,7 @@
                                     {% elif res.status == 'CANCELLED' %}bg-red-100 text-red-800
                                     {% elif res.status == 'COMPLETED' %}bg-gray-100 text-gray-800
                                     {% else %}bg-amber-100 text-amber-800{% endif %}">
-                                    {{ res.get_status_display }}
+                                    {% if res.status == 'CONFIRMED' %}Reserved{% else %}{{ res.get_status_display }}{% endif %}
                                 </span>
                             </td>
 

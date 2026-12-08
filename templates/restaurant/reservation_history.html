@@ -30,7 +30,7 @@
                             {% elif res.status == 'CANCELLED' %}bg-red-100 text-red-800
                             {% elif res.status == 'COMPLETED' %}bg-gray-100 text-gray-800
                             {% else %}bg-amber-100 text-amber-800{% endif %}">
-                            {{ res.get_status_display }}
+                            {% if res.status == 'CONFIRMED' %}Reserved{% else %}{{ res.get_status_display }}{% endif %}
                         </span>
                     </div>
 

@@ -8,38 +8,52 @@
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
             <h1 class="text-2xl font-black text-gray-900">Food Menu Items</h1>
-            <p class="text-xs text-gray-500 mt-1">Manage restaurant dishes, pricing, dietary flags, and availability.</p>
+            <p class="text-xs text-gray-500 mt-1">Manage restaurant dishes, pricing, dietary flags, and availability.
+            </p>
         </div>
-        <a href="{% url 'admin_food_add' %}" class="bg-brand-600 hover:bg-brand-700 text-white font-bold text-xs px-4 py-2.5 rounded-xl shadow-md shadow-brand-600/20 flex items-center space-x-2 self-start sm:self-auto transition">
+        <a href="{% url 'admin_food_add' %}"
+            class="bg-brand-600 hover:bg-brand-700 text-white font-bold text-xs px-4 py-2.5 rounded-xl shadow-md shadow-brand-600/20 flex items-center space-x-2 self-start sm:self-auto transition">
             <i class="fa-solid fa-plus"></i>
             <span>Add New Dish</span>
         </a>
     </div>
 
     <!-- Filters Strip -->
-    <div class="bg-white p-4 rounded-2xl border border-gray-200/80 shadow-xs flex flex-col md:flex-row gap-4 items-center justify-between">
-        <form method="GET" action="{% url 'admin_food_list' %}" class="flex flex-wrap items-center gap-3 w-full md:w-auto">
+    <div
+        class="bg-white p-4 rounded-2xl border border-gray-200/80 shadow-xs flex flex-col md:flex-row gap-4 items-center justify-between">
+        <form method="GET" action="{% url 'admin_food_list' %}"
+            class="flex flex-wrap items-center gap-3 w-full md:w-auto">
             <div class="relative flex-grow sm:flex-grow-0 sm:w-64">
-                <i class="fa-solid fa-magnifying-glass absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 text-xs"></i>
-                <input type="text" name="q" value="{{ query }}" placeholder="Search dish name..." 
-                       class="w-full pl-9 pr-3 py-2 rounded-xl border border-gray-200 text-xs outline-none focus:border-brand-500">
+                <i
+                    class="fa-solid fa-magnifying-glass absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 text-xs"></i>
+                <input type="text" name="q" value="{{ query }}" placeholder="Search dish name..."
+                    class="w-full pl-9 pr-3 py-2 rounded-xl border border-gray-200 text-xs outline-none focus:border-brand-500">
             </div>
 
-            <select name="category" onchange="this.form.submit()" class="bg-white border border-gray-200 text-xs font-semibold px-3 py-2 rounded-xl text-gray-700 outline-none">
+            <select name="category" onchange="this.form.submit()"
+                class="bg-white border border-gray-200 text-xs font-semibold px-3 py-2 rounded-xl text-gray-700 outline-none">
                 <option value="">All Categories</option>
                 {% for cat in categories %}
-                    <option value="{{ cat.id }}" {% if selected_category == cat.id|stringformat:"s" %}selected{% endif %}>{{ cat.name }}</option>
+                <option value="{{ cat.id }}" {% if selected_category == cat.id|stringformat:"s" %}selected{% endif %}>{{ cat.name }}</option>
                 {% endfor %}
             </select>
 
-            <select name="diet" onchange="this.form.submit()" class="bg-white border border-gray-200 text-xs font-semibold px-3 py-2 rounded-xl text-gray-700 outline-none">
+            <select name="diet" onchange="this.form.submit()"
+                class="bg-white border border-gray-200 text-xs font-semibold px-3 py-2 rounded-xl text-gray-700 outline-none">
                 <option value="">All Diets</option>
                 <option value="veg" {% if selected_diet == 'veg' %}selected{% endif %}>Vegetarian Only</option>
                 <option value="non-veg" {% if selected_diet == 'non-veg' %}selected{% endif %}>Non-Veg Only</option>
             </select>
 
-            {% if query or selected_category or selected_diet %}
-                <a href="{% url 'admin_food_list' %}" class="text-xs text-brand-600 hover:underline font-bold">Clear</a>
+            <select name="availability" onchange="this.form.submit()"
+                class="bg-white border border-gray-200 text-xs font-semibold px-3 py-2 rounded-xl text-gray-700 outline-none">
+                <option value="">All Status</option>
+                <option value="available" {% if selected_availability == 'available' %}selected{% endif %}>Available Only</option>
+                <option value="unavailable" {% if selected_availability == 'unavailable' %}selected{% endif %}>Out of Stock Only</option>
+            </select>
+
+            {% if query or selected_category or selected_diet or selected_availability %}
+            <a href="{% url 'admin_food_list' %}" class="text-xs text-brand-600 hover:underline font-bold">Clear</a>
             {% endif %}
         </form>
 
@@ -55,6 +69,7 @@
                         <th class="py-3.5 px-6">Dish</th>
                         <th class="py-3.5 px-4">Category</th>
                         <th class="py-3.5 px-4">Price</th>
+                        <th class="py-3.5 px-4">Stock Qty</th>
                         <th class="py-3.5 px-4">Diet</th>
                         <th class="py-3.5 px-4">Prep Time</th>
                         <th class="py-3.5 px-4">Availability</th>
@@ -63,68 +78,107 @@
                 </thead>
                 <tbody class="divide-y divide-gray-100">
                     {% for item in items %}
-                        <tr id="dish-row-{{ item.pk }}" class="hover:bg-gray-50/60 transition">
-                            <!-- Image + Title -->
-                            <td class="py-3.5 px-6">
-                                <div class="flex items-center space-x-3">
-                                    <img src="{{ item.image_url|default:'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?auto=format&fit=crop&w=150&q=80' }}" 
-                                         alt="{{ item.name }}" class="w-12 h-12 rounded-xl object-cover border border-gray-100 shadow-xs">
-                                    <div>
-                                        <p class="font-bold text-gray-900 text-sm">{{ item.name }}</p>
-                                        <p class="text-[11px] text-gray-400 line-clamp-1 max-w-xs">{{ item.description }}</p>
-                                    </div>
+                    <tr id="dish-row-{{ item.pk }}"
+                        class="hover:bg-gray-50/60 transition {% if not item.is_available %}bg-gray-50/60{% endif %}">
+                        <!-- Image + Title -->
+                        <td class="py-3.5 px-6">
+                            <div class="flex items-center space-x-3">
+                                <img src="{{ item.image_url|default:'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?auto=format&fit=crop&w=150&q=80' }}"
+                                    alt="{{ item.name }}"
+                                    class="w-12 h-12 rounded-xl object-cover border border-gray-100 shadow-xs">
+                                <div>
+                                    <p class="font-bold text-gray-900 text-sm">{{ item.name }}</p>
+                                    <p class="text-[11px] text-gray-400 line-clamp-1 max-w-xs">{{ item.description }}</p>
+                                    <p class="text-[10px] text-gray-500 font-semibold mt-0.5">Order Qty: {{ item.minimum_order_quantity }}–{{ item.maximum_order_quantity }}</p>
                                 </div>
-                            </td>
+                            </div>
+                        </td>
 
-                            <td class="py-3.5 px-4 font-semibold text-gray-700">
-                                {{ item.category.name }}
-                            </td>
+                        <td class="py-3.5 px-4 font-semibold text-gray-700">
+                            {{ item.category.name }}
+                        </td>
 
-                            <td class="py-3.5 px-4 font-black text-gray-900 text-sm">
-                                ₹{{ item.price }}
-                            </td>
+                        <td class="py-3.5 px-4 font-black text-gray-900 text-sm">
+                            ₹{{ item.price }}
+                        </td>
 
-                            <td class="py-3.5 px-4">
-                                {% if item.is_veg %}
-                                    <span class="inline-flex items-center space-x-1 text-green-700 bg-green-50 px-2.5 py-0.5 rounded-full font-bold text-[10px]">
-                                        <span class="w-1.5 h-1.5 rounded-full bg-green-600 inline-block"></span>
-                                        <span>Veg</span>
-                                    </span>
-                                {% else %}
-                                    <span class="inline-flex items-center space-x-1 text-red-700 bg-red-50 px-2.5 py-0.5 rounded-full font-bold text-[10px]">
-                                        <span class="w-1.5 h-1.5 rounded-full bg-red-600 inline-block"></span>
-                                        <span>Non-Veg</span>
-                                    </span>
-                                {% endif %}
-                            </td>
+                        <td class="py-3.5 px-4">
+                            <div class="flex items-center space-x-2">
+                                <span id="stock-badge-{{ item.pk }}"
+                                    class="px-2 py-0.5 rounded-full font-bold text-[10px] {% if item.stock_quantity == 0 %}bg-rose-100 text-rose-700{% elif item.stock_quantity <= 5 %}bg-amber-100 text-amber-800{% else %}bg-blue-50 text-blue-700{% endif %}">
+                                    {{ item.stock_quantity }}
+                                </span>
+                                <form method="POST" action="{% url 'admin_food_update_stock' item.pk %}"
+                                    class="inline-flex items-center space-x-1"
+                                    onsubmit="return updateFoodStock(event, this, {{ item.pk }})">
+                                    {% csrf_token %}
+                                    <input type="number" name="stock_quantity" id="stock-input-{{ item.pk }}"
+                                        value="{{ item.stock_quantity }}" min="0"
+                                        aria-label="Stock quantity for {{ item.name }}"
+                                        class="w-16 px-2 py-1 rounded-lg border border-gray-200 text-xs font-bold text-gray-800 outline-none focus:border-brand-500">
+                                    <button type="submit"
+                                        class="px-2 py-1 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold text-[10px] transition cursor-pointer">
+                                        Update
+                                    </button>
+                                </form>
+                            </div>
+                        </td>
 
-                            <td class="py-3.5 px-4 text-gray-500">
-                                {{ item.preparation_time }}
-                            </td>
+                        <td class="py-3.5 px-4">
+                            {% if item.is_veg %}
+                            <span
+                                class="inline-flex items-center space-x-1 text-green-700 bg-green-50 px-2.5 py-0.5 rounded-full font-bold text-[10px]">
+                                <span class="w-1.5 h-1.5 rounded-full bg-green-600 inline-block"></span>
+                                <span>Veg</span>
+                            </span>
+                            {% else %}
+                            <span
+                                class="inline-flex items-center space-x-1 text-red-700 bg-red-50 px-2.5 py-0.5 rounded-full font-bold text-[10px]">
+                                <span class="w-1.5 h-1.5 rounded-full bg-red-600 inline-block"></span>
+                                <span>Non-Veg</span>
+                            </span>
+                            {% endif %}
+                        </td>
 
-                            <td class="py-3.5 px-4">
-                                {% if item.is_available %}
-                                    <span class="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold text-[10px]">In Stock</span>
-                                {% else %}
-                                    <span class="px-2.5 py-0.5 rounded-full bg-gray-100 text-gray-500 font-bold text-[10px]">Sold Out</span>
-                                {% endif %}
-                            </td>
+                        <td class="py-3.5 px-4 text-gray-500">
+                            {{ item.preparation_time }}
+                        </td>
 
-                            <td class="py-3.5 px-6 text-right space-x-2">
-                                <a href="{% url 'admin_food_edit' item.pk %}" class="text-brand-600 hover:text-brand-800 font-bold px-2.5 py-1 rounded-lg bg-brand-50 hover:bg-brand-100 transition inline-block">
+                        <td class="py-3.5 px-4">
+                            <span id="availability-badge-{{ item.pk }}"
+                                class="px-2.5 py-0.5 rounded-full font-bold text-[10px] {% if item.is_available %}bg-emerald-100 text-emerald-800{% else %}bg-rose-100 text-rose-700{% endif %}">
+                                {% if item.is_available %}Available{% else %}Out of Stock{% endif %}
+                            </span>
+                        </td>
+
+                        <td class="py-3.5 px-6 text-right">
+                            <div class="inline-flex items-center justify-end space-x-2">
+                                <a href="{% url 'admin_food_edit' item.pk %}"
+                                    class="text-brand-600 hover:text-brand-800 font-bold px-2.5 py-1 rounded-lg bg-brand-50 hover:bg-brand-100 transition inline-block">
                                     Edit
                                 </a>
-                                <button type="button" 
-                                        onclick="triggerDeleteDish('{% url 'admin_food_delete' item.pk %}', '{{ item.name|escapejs }}', 'dish-row-{{ item.pk }}')" 
-                                        class="text-red-500 hover:text-red-700 font-bold px-2.5 py-1 rounded-lg bg-red-50 hover:bg-red-100 transition inline-block cursor-pointer">
-                                    Delete
-                                </button>
-                            </td>
-                        </tr>
+                                <form method="POST" action="{% url 'admin_food_toggle_availability' item.pk %}"
+                                    class="inline" onsubmit="return toggleFoodAvailability(event, this, {{ item.pk }})">
+                                    {% csrf_token %}
+                                    <button type="submit" id="toggle-btn-{{ item.pk }}" role="switch"
+                                        aria-checked="{{ item.is_available|yesno:'true,false' }}"
+                                        aria-label="Toggle availability for {{ item.name }}"
+                                        class="inline-flex items-center space-x-2 px-3 py-1 rounded-lg font-bold transition cursor-pointer {% if item.is_available %}bg-amber-50 text-amber-700 hover:bg-amber-100{% else %}bg-emerald-50 text-emerald-700 hover:bg-emerald-100{% endif %}">
+                                        <span id="toggle-track-{{ item.pk }}"
+                                            class="relative inline-flex h-4 w-7 items-center rounded-full transition-colors {% if item.is_available %}bg-emerald-500{% else %}bg-gray-300{% endif %}">
+                                            <span id="toggle-thumb-{{ item.pk }}"
+                                                class="inline-block h-3 w-3 transform rounded-full bg-white transition-transform {% if item.is_available %}translate-x-3.5{% else %}translate-x-0.5{% endif %}"></span>
+                                        </span>
+                                        <span id="toggle-label-{{ item.pk }}">{% if item.is_available %}Mark Out of Stock{% else %}Mark Available{% endif %}</span>
+                                    </button>
+                                </form>
+                            </div>
+                        </td>
+                    </tr>
                     {% empty %}
-                        <tr>
-                            <td colspan="7" class="py-12 text-center text-gray-400">No food items matching your filters.</td>
-                        </tr>
+                    <tr>
+                        <td colspan="8" class="py-12 text-center text-gray-400">No food items matching your filters.</td>
+                    </tr>
                     {% endfor %}
                 </tbody>
             </table>
@@ -135,46 +189,117 @@
 
 {% block extra_js %}
 <script>
-function triggerDeleteDish(deleteUrl, dishName, rowId) {
-    showConfirmModal({
-        title: 'Delete Dish?',
-        message: `Are you sure you want to delete <span class="font-bold text-gray-900">${dishName}</span>? This will permanently remove the dish from the active food menu.`,
-        confirmText: 'Yes, Delete Dish',
-        confirmClass: 'bg-red-600 hover:bg-red-700 text-white shadow-lg shadow-red-600/30',
-        icon: 'fa-trash-can',
-        iconBg: 'bg-red-50 text-red-600',
-        onConfirm: function() {
-            fetch(deleteUrl, {
-                method: 'POST',
-                headers: {
-                    'X-Requested-With': 'XMLHttpRequest',
-                    'X-CSRFToken': getCsrfToken()
+    function applyAvailabilityUI(itemId, available) {
+        const row = document.getElementById(`dish-row-${itemId}`);
+        const badge = document.getElementById(`availability-badge-${itemId}`);
+        const btn = document.getElementById(`toggle-btn-${itemId}`);
+        const track = document.getElementById(`toggle-track-${itemId}`);
+        const thumb = document.getElementById(`toggle-thumb-${itemId}`);
+        const label = document.getElementById(`toggle-label-${itemId}`);
+
+        if (row) row.classList.toggle('bg-gray-50/60', !available);
+        if (badge) {
+            badge.textContent = available ? 'Available' : 'Out of Stock';
+            badge.className = `px-2.5 py-0.5 rounded-full font-bold text-[10px] ${available ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-700'}`;
+        }
+        if (btn) {
+            btn.setAttribute('aria-checked', available ? 'true' : 'false');
+            btn.className = `inline-flex items-center space-x-2 px-3 py-1 rounded-lg font-bold transition cursor-pointer ${available ? 'bg-amber-50 text-amber-700 hover:bg-amber-100' : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'}`;
+            btn.disabled = false;
+        }
+        if (track) track.className = `relative inline-flex h-4 w-7 items-center rounded-full transition-colors ${available ? 'bg-emerald-500' : 'bg-gray-300'}`;
+        if (thumb) thumb.className = `inline-block h-3 w-3 transform rounded-full bg-white transition-transform ${available ? 'translate-x-3.5' : 'translate-x-0.5'}`;
+        if (label) label.textContent = available ? 'Mark Out of Stock' : 'Mark Available';
+    }
+
+    function applyStockUI(itemId, stockQty) {
+        const stockBadge = document.getElementById(`stock-badge-${itemId}`);
+        const stockInput = document.getElementById(`stock-input-${itemId}`);
+        if (stockInput) stockInput.value = stockQty;
+        if (stockBadge) {
+            stockBadge.textContent = stockQty;
+            let colorClass = 'bg-blue-50 text-blue-700';
+            if (stockQty === 0) colorClass = 'bg-rose-100 text-rose-700';
+            else if (stockQty <= 5) colorClass = 'bg-amber-100 text-amber-800';
+            stockBadge.className = `px-2 py-0.5 rounded-full font-bold text-[10px] ${colorClass}`;
+        }
+    }
+
+    function toggleFoodAvailability(event, form, itemId) {
+        event.preventDefault();
+        const btn = document.getElementById(`toggle-btn-${itemId}`);
+        if (btn) btn.disabled = true;
+
+        fetch(form.action, {
+            method: 'POST',
+            headers: {
+                'X-Requested-With': 'XMLHttpRequest',
+                'X-CSRFToken': getCsrfToken()
+            }
+        })
+            .then(async res => {
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    if (btn) btn.disabled = false;
+                    showToast('Cannot Mark Available', data.message || 'Unable to update availability.', 'error');
+                    return null;
                 }
-            })
-            .then(res => {
-                if (res.ok) return res.json().catch(() => ({ success: true, message: `Deleted dish '${dishName}'.` }));
-                throw new Error('Server error');
+                return data;
             })
             .then(data => {
-                closeConfirmModal(false);
-                const row = document.getElementById(rowId);
-                if (row) {
-                    row.classList.add('transition-all', 'duration-300', 'opacity-0', 'scale-95', 'bg-red-50');
-                    setTimeout(() => {
-                        row.remove();
-                        const tbody = document.querySelector('tbody');
-                        if (tbody && tbody.querySelectorAll('tr').length === 0) {
-                            tbody.innerHTML = '<tr><td colspan="7" class="py-12 text-center text-gray-400">No food items matching your filters.</td></tr>';
-                        }
-                    }, 300);
-                }
-                showToast('Dish Deleted', data.message || `Deleted dish '${dishName}'.`, 'delete');
+                if (!data) return;
+                const available = Boolean(data.is_available);
+                applyAvailabilityUI(itemId, available);
+                showToast(
+                    available ? 'Dish Available' : 'Dish Out of Stock',
+                    data.message,
+                    available ? 'success' : 'warning'
+                );
             })
             .catch(() => {
-                window.location.href = deleteUrl;
+                form.submit();
             });
-        }
-    });
-}
+
+        return false;
+    }
+
+    function updateFoodStock(event, form, itemId) {
+        event.preventDefault();
+        const submitBtn = form.querySelector('button[type="submit"]');
+        if (submitBtn) submitBtn.disabled = true;
+
+        fetch(form.action, {
+            method: 'POST',
+            body: new FormData(form),
+            headers: {
+                'X-Requested-With': 'XMLHttpRequest',
+                'X-CSRFToken': getCsrfToken()
+            }
+        })
+            .then(async res => {
+                const data = await res.json().catch(() => ({}));
+                if (submitBtn) submitBtn.disabled = false;
+                if (!res.ok) {
+                    showToast('Invalid Stock', data.message || 'Please enter a valid stock quantity.', 'error');
+                    return null;
+                }
+                return data;
+            })
+            .then(data => {
+                if (!data) return;
+                applyStockUI(itemId, Number(data.stock_quantity));
+                applyAvailabilityUI(itemId, Boolean(data.is_available));
+                showToast(
+                    data.stock_quantity === 0 ? 'Out of Stock' : 'Stock Updated',
+                    data.message,
+                    data.stock_quantity === 0 ? 'warning' : 'success'
+                );
+            })
+            .catch(() => {
+                form.submit();
+            });
+
+        return false;
+    }
 </script>
 {% endblock %}

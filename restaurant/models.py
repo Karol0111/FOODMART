@@ -36,6 +36,25 @@ from django.utils import timezone
 from django.utils.text import slugify
 
 
+def format_delivery_duration(start_dt, end_dt):
+    """Format elapsed delivery time cleanly for display."""
+    if not start_dt or not end_dt:
+        return "Delivered"
+    seconds = max(0, int((end_dt - start_dt).total_seconds()))
+    if seconds < 3600:
+        minutes = max(1, round(seconds / 60))
+        return "Delivered in 1 min" if minutes == 1 else f"Delivered in {minutes} mins"
+    if seconds < 86400:
+        hours = seconds // 3600
+        rem_mins = (seconds % 3600) // 60
+        if rem_mins == 0:
+            return "Delivered in 1 hr" if hours == 1 else f"Delivered in {hours} hrs"
+        return f"Delivered in {hours}h {rem_mins}m"
+    local_end = timezone.localtime(end_dt)
+    time_part = local_end.strftime('%I:%M %p').lstrip('0')
+    return f"Delivered on {local_end.strftime('%b %d')}, {time_part}"
+
+
 # Shared by Payment (stored) and Order (kept as a class attribute so checkout forms
 # that read Order.PAYMENT_METHOD_CHOICES keep working).
 PAYMENT_METHOD_CHOICES = [
@@ -76,6 +95,17 @@ class FoodItem(models.Model):
     is_veg = models.BooleanField(default=True, help_text="Checked for Vegetarian, unchecked for Non-Veg")
     is_available = models.BooleanField(default=True)
     is_featured = models.BooleanField(default=False)
+    stock_quantity = models.PositiveIntegerField(default=50, help_text="Available stock quantity")
+    minimum_order_quantity = models.PositiveIntegerField(
+        default=1,
+        validators=[MinValueValidator(1)],
+        help_text="Minimum quantity per order",
+    )
+    maximum_order_quantity = models.PositiveIntegerField(
+        default=10,
+        validators=[MinValueValidator(1)],
+        help_text="Maximum quantity per order",
+    )
 
     # NORMALIZATION: atomic, typed values instead of "15-20 mins" / "320 kcal".
     prep_time_min = models.PositiveSmallIntegerField(default=20, help_text="Minimum preparation time (minutes)")
@@ -92,7 +122,52 @@ class FoodItem(models.Model):
                 condition=models.Q(prep_time_max__gte=F('prep_time_min')),
                 name='fooditem_prep_max_gte_min',
             ),
+            models.CheckConstraint(
+                condition=models.Q(minimum_order_quantity__gte=1),
+                name='fooditem_min_order_qty_gte_1',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(maximum_order_quantity__gte=F('minimum_order_quantity')),
+                name='fooditem_max_order_qty_gte_min',
+            ),
         ]
+
+    def clean(self):
+        if self.minimum_order_quantity is not None and self.minimum_order_quantity < 1:
+            raise ValidationError({'minimum_order_quantity': "Minimum order quantity must be at least 1."})
+        if (
+            self.minimum_order_quantity is not None
+            and self.maximum_order_quantity is not None
+            and self.maximum_order_quantity < self.minimum_order_quantity
+        ):
+            raise ValidationError({
+                'maximum_order_quantity': "Maximum order quantity cannot be less than minimum order quantity."
+            })
+
+    def save(self, *args, **kwargs):
+        # Automatically mark item Out of Stock when stock reaches zero.
+        if self.stock_quantity == 0:
+            self.is_available = False
+            if 'update_fields' in kwargs and kwargs['update_fields'] is not None:
+                fields = set(kwargs['update_fields'])
+                fields.add('is_available')
+                kwargs['update_fields'] = list(fields)
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        if self.orderitem_set.exists():
+            raise models.ProtectedError(
+                f"Cannot permanently delete '{self.name}' because it is associated with customer orders.",
+                list(self.orderitem_set.all()),
+            )
+        return super().delete(*args, **kwargs)
+
+    @property
+    def max_orderable_quantity(self):
+        """Effective upper limit for a single order considering stock and max order limit."""
+        if self.stock_quantity <= 0:
+            return 0
+        return min(self.maximum_order_quantity, self.stock_quantity)
 
     # Display helpers: templates that used {{ item.preparation_time }} and
     # {{ item.calories }} keep working because these properties return the old strings.
@@ -249,7 +324,43 @@ class Order(models.Model):
         if not self.order_number:
             date_str = timezone.localdate().strftime("%Y%m%d")
             self.order_number = f"FM-{date_str}-{uuid.uuid4().hex[:6].upper()}"
+        if self.order_status == 'DELIVERED' and (not self.estimated_delivery_time or self.estimated_delivery_time == '30 - 45 mins'):
+            now = timezone.now()
+            self.estimated_delivery_time = format_delivery_duration(self.created_at or now, now)
+        elif self.order_status == 'CANCELLED' and (not self.estimated_delivery_time or self.estimated_delivery_time == '30 - 45 mins'):
+            self.estimated_delivery_time = 'Cancelled'
         super().save(*args, **kwargs)
+
+    def calculate_estimated_delivery_time(self, stage=None):
+        """Calculate delivery ETA range from ordered items' prep times and current stage."""
+        status = stage or self.order_status
+        if status == 'DELIVERED':
+            return format_delivery_duration(self.created_at or timezone.now(), timezone.now())
+        if status == 'CANCELLED':
+            return 'Cancelled'
+        if status == 'OUT_FOR_DELIVERY':
+            return '10 - 20 mins'
+
+        items = self.items.select_related('food_item').all()
+        prep_mins = [i.food_item.prep_time_min for i in items if i.food_item_id and i.food_item]
+        prep_maxs = [i.food_item.prep_time_max for i in items if i.food_item_id and i.food_item]
+        base_min = max(prep_mins) if prep_mins else 15
+        base_max = max(prep_maxs) if prep_maxs else 25
+
+        if status == 'PREPARING':
+            return f"{base_min + 10} - {base_max + 15} mins"
+        return f"{base_min + 15} - {base_max + 20} mins"
+
+    @property
+    def delivery_time_display(self):
+        value = (self.estimated_delivery_time or "").strip()
+        if self.order_status == 'DELIVERED':
+            if not value or value == '30 - 45 mins':
+                return format_delivery_duration(self.created_at, self.updated_at or timezone.now())
+            return value
+        if self.order_status == 'CANCELLED' and (not value or value == '30 - 45 mins'):
+            return 'Cancelled'
+        return value or "30 - 45 mins"
 
     def __str__(self):
         return f"{self.order_number} - {self.customer_name} (₹{self.grand_total})"

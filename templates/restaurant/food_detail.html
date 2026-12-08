@@ -55,7 +55,9 @@
 
                 <div class="border-t border-b border-gray-100 py-4">
                     <p class="text-3xl font-black text-gray-900">₹{{ item.price }}</p>
-                    <p class="text-xs text-gray-400 mt-0.5">Inclusive of all restaurant taxes</p>
+                    <p class="text-xs text-gray-400 mt-0.5">
+                        Inclusive of all restaurant taxes • Order limit: {{ item.minimum_order_quantity }}–{{ item.max_orderable_quantity }} per order
+                    </p>
                 </div>
 
                 <p class="text-gray-600 leading-relaxed text-sm sm:text-base">{{ item.description }}</p>
@@ -66,7 +68,7 @@
                     <div class="flex flex-col sm:flex-row items-center gap-4">
                         <div class="flex items-center border-2 border-gray-200 rounded-2xl p-1 bg-gray-50 w-full sm:w-auto">
                             <button type="button" onclick="decreaseQty()" class="w-10 h-10 flex items-center justify-center text-gray-600 hover:text-brand-600 text-lg font-bold">-</button>
-                            <input type="number" id="itemQuantity" name="quantity" value="1" min="1" max="20" class="w-14 text-center bg-transparent font-bold text-gray-800 outline-none text-base">
+                            <input type="number" id="itemQuantity" name="quantity" value="{{ item.minimum_order_quantity }}" min="{{ item.minimum_order_quantity }}" max="{{ item.max_orderable_quantity }}" class="w-14 text-center bg-transparent font-bold text-gray-800 outline-none text-base">
                             <button type="button" onclick="increaseQty()" class="w-10 h-10 flex items-center justify-center text-gray-600 hover:text-brand-600 text-lg font-bold">+</button>
                         </div>
 
@@ -122,13 +124,17 @@
 <script>
     function increaseQty() {
         const input = document.getElementById('itemQuantity');
-        let val = parseInt(input.value) || 1;
-        input.value = val + 1;
+        const maxVal = parseInt(input.max, 10) || 20;
+        let val = parseInt(input.value, 10) || 1;
+        if (val < maxVal) {
+            input.value = val + 1;
+        }
     }
     function decreaseQty() {
         const input = document.getElementById('itemQuantity');
-        let val = parseInt(input.value) || 1;
-        if (val > 1) {
+        const minVal = parseInt(input.min, 10) || 1;
+        let val = parseInt(input.value, 10) || minVal;
+        if (val > minVal) {
             input.value = val - 1;
         }
     }

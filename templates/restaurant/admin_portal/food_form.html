@@ -50,14 +50,35 @@
                 {% if form.image_url.errors %}<p class="text-xs text-red-500 mt-1">{{ form.image_url.errors.0 }}</p>{% endif %}
             </div>
 
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                    <label class="block text-xs font-bold uppercase tracking-wider text-gray-700 mb-1.5">Stock Quantity *</label>
+                    {{ form.stock_quantity }}
+                    <p class="text-[10px] text-gray-400 mt-1">Setting to 0 automatically marks Out of Stock.</p>
+                    {% if form.stock_quantity.errors %}<p class="text-xs text-red-500 mt-1">{{ form.stock_quantity.errors.0 }}</p>{% endif %}
+                </div>
+                <div>
+                    <label class="block text-xs font-bold uppercase tracking-wider text-gray-700 mb-1.5">Min Order Qty *</label>
+                    {{ form.minimum_order_quantity }}
+                    {% if form.minimum_order_quantity.errors %}<p class="text-xs text-red-500 mt-1">{{ form.minimum_order_quantity.errors.0 }}</p>{% endif %}
+                </div>
+                <div>
+                    <label class="block text-xs font-bold uppercase tracking-wider text-gray-700 mb-1.5">Max Order Qty *</label>
+                    {{ form.maximum_order_quantity }}
+                    {% if form.maximum_order_quantity.errors %}<p class="text-xs text-red-500 mt-1">{{ form.maximum_order_quantity.errors.0 }}</p>{% endif %}
+                </div>
+            </div>
+
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                     <label class="block text-xs font-bold uppercase tracking-wider text-gray-700 mb-1.5">Preparation Time</label>
                     {{ form.preparation_time }}
+                    {% if form.preparation_time.errors %}<p class="text-xs text-red-500 mt-1">{{ form.preparation_time.errors.0 }}</p>{% endif %}
                 </div>
                 <div>
                     <label class="block text-xs font-bold uppercase tracking-wider text-gray-700 mb-1.5">Calories</label>
                     {{ form.calories }}
+                    {% if form.calories.errors %}<p class="text-xs text-red-500 mt-1">{{ form.calories.errors.0 }}</p>{% endif %}
                 </div>
             </div>
 
@@ -75,7 +96,7 @@
                     {{ form.is_available }}
                     <div>
                         <span class="text-xs font-bold text-gray-800">Available</span>
-                        <p class="text-[10px] text-gray-400">Visible for ordering</p>
+                        <p class="text-[10px] text-gray-400">Uncheck for Out of Stock</p>
                     </div>
                 </label>
 

@@ -386,7 +386,7 @@
                     </div>
                     
                     <div class="pt-2 border-t border-gray-200 mt-2 flex justify-between items-center text-[10px] text-gray-500 font-mono">
-                        <span>EST. TIME: {{ order.estimated_delivery_time|default:"30-40 mins" }}</span>
+                        <span>{% if order.order_status == 'DELIVERED' %}DELIVERED:{% else %}EST. TIME:{% endif %} {{ order.delivery_time_display }}</span>
                         <span>TARGET: IMMEDIATE DISPATCH</span>
                     </div>
                 </div>

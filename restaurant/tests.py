@@ -1,9 +1,11 @@
 import datetime
 from decimal import Decimal
-from django.test import TestCase, Client
-from django.urls import reverse
+from django.contrib.admin.sites import site as django_admin_site
 from django.contrib.auth.models import User
 from django.db import IntegrityError, transaction
+from django.db.models import ProtectedError
+from django.test import TestCase, Client, RequestFactory
+from django.urls import reverse, NoReverseMatch
 from django.utils import timezone
 from .forms import FoodItemForm
 from .models import (
@@ -288,24 +290,208 @@ class FoodMartTests(TestCase):
         self.assertTrue(login_res.context['user'].is_authenticated)
         self.assertEqual(login_res.context['user'].username, 'testcust')
 
-    def test_admin_food_delete_ajax(self):
+    def test_admin_food_no_permanent_delete_and_toggle_availability_ajax(self):
+        # Permanent delete route must not exist in FoodMart Admin Portal
+        with self.assertRaises(NoReverseMatch):
+            reverse('admin_food_delete', args=[self.food.id])
+
+        # Django Admin FoodItemAdmin must also disallow permanent delete
+        food_admin = django_admin_site._registry[FoodItem]
+        req = RequestFactory().get('/admin/')
+        req.user = self.admin
+        self.assertFalse(food_admin.has_delete_permission(req, self.food))
+        self.assertNotIn('delete_selected', food_admin.get_actions(req))
+
         self.client.login(username='testadmin', password='password123')
-        del_item = FoodItem.objects.create(
+        dish = FoodItem.objects.create(
             category=self.category,
-            name='Temporary Dish',
-            price=Decimal('150.00'),
+            name='Seasonal Pizza',
+            description='Limited edition pizza',
+            price=Decimal('350.00'),
             is_available=True,
         )
-        response = self.client.post(
-            reverse('admin_food_delete', args=[del_item.id]),
-            HTTP_X_REQUESTED_WITH='XMLHttpRequest'
+
+        # Admin food list shows toggle, not permanent delete
+        list_res = self.client.get(reverse('admin_food_list'))
+        self.assertEqual(list_res.status_code, 200)
+        self.assertContains(list_res, 'Mark Out of Stock')
+        self.assertNotContains(list_res, 'triggerDeleteDish')
+
+        # Toggle Available -> Out of Stock via AJAX
+        res_off = self.client.post(
+            reverse('admin_food_toggle_availability', args=[dish.id]),
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
         )
-        self.assertEqual(response.status_code, 200)
-        data = response.json()
-        self.assertTrue(data['success'])
-        self.assertEqual(data['type'], 'delete')
-        self.assertIn("Deleted dish 'Temporary Dish'.", data['message'])
-        self.assertFalse(FoodItem.objects.filter(id=del_item.id).exists())
+        self.assertEqual(res_off.status_code, 200)
+        data_off = res_off.json()
+        self.assertTrue(data_off['success'])
+        self.assertFalse(data_off['is_available'])
+        self.assertEqual(data_off['status_label'], 'Out of Stock')
+        dish.refresh_from_db()
+        self.assertFalse(dish.is_available)
+        self.assertTrue(FoodItem.objects.filter(id=dish.id).exists())
+
+        # Toggle Unavailable -> Available via standard POST
+        res_on = self.client.post(reverse('admin_food_toggle_availability', args=[dish.id]), follow=True)
+        self.assertEqual(res_on.status_code, 200)
+        dish.refresh_from_db()
+        self.assertTrue(dish.is_available)
+
+    def test_non_admin_cannot_toggle_food_availability(self):
+        self.client.login(username='testcust', password='password123')
+        res = self.client.post(reverse('admin_food_toggle_availability', args=[self.food.id]))
+        self.assertEqual(res.status_code, 302)
+        self.food.refresh_from_db()
+        self.assertTrue(self.food.is_available)
+
+    def test_unavailable_food_hidden_from_catalogue_and_restored_when_available(self):
+        # Initially visible on home, menu, and detail page
+        self.assertContains(self.client.get(reverse('home')), 'Test Pizza')
+        self.assertContains(self.client.get(reverse('menu')), 'Test Pizza')
+        self.assertEqual(self.client.get(reverse('food_detail', args=[self.food.id])).status_code, 200)
+
+        # Mark unavailable
+        self.food.is_available = False
+        self.food.save()
+
+        self.assertNotContains(self.client.get(reverse('home')), 'Test Pizza')
+        self.assertNotContains(self.client.get(reverse('menu')), 'Test Pizza')
+        self.assertEqual(self.client.get(reverse('food_detail', args=[self.food.id])).status_code, 404)
+
+        # Mark available again -> reappears with all details preserved
+        self.food.is_available = True
+        self.food.save()
+
+        self.assertContains(self.client.get(reverse('home')), 'Test Pizza')
+        self.assertContains(self.client.get(reverse('menu')), 'Test Pizza')
+        detail_res = self.client.get(reverse('food_detail', args=[self.food.id]))
+        self.assertEqual(detail_res.status_code, 200)
+        self.assertContains(detail_res, 'Cheesy test pizza')
+
+    def test_unavailable_food_cannot_be_added_to_cart(self):
+        self.food.is_available = False
+        self.food.save()
+
+        # Standard POST
+        res = self.client.post(reverse('add_to_cart', args=[self.food.id]), {'quantity': 2}, follow=True)
+        self.assertEqual(res.status_code, 200)
+        self.assertNotIn(str(self.food.id), self.client.session.get('cart', {}))
+
+        # AJAX POST
+        ajax_res = self.client.post(
+            reverse('add_to_cart', args=[self.food.id]),
+            {'quantity': 1},
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(ajax_res.status_code, 400)
+        self.assertFalse(ajax_res.json()['success'])
+        self.assertNotIn(str(self.food.id), self.client.session.get('cart', {}))
+
+    def test_cart_update_and_checkout_validate_availability(self):
+        self.client.login(username='testcust', password='password123')
+        second_food = FoodItem.objects.create(
+            category=self.category,
+            name='Available Pasta',
+            description='Creamy pasta',
+            price=Decimal('220.00'),
+            is_available=True,
+        )
+
+        # Add both while available
+        self.client.post(reverse('add_to_cart', args=[self.food.id]), {'quantity': 1})
+        self.client.post(reverse('add_to_cart', args=[second_food.id]), {'quantity': 1})
+
+        # Admin marks Test Pizza unavailable after it was added to cart
+        self.food.is_available = False
+        self.food.save()
+
+        # Updating cart quantity for unavailable item removes it instead of incrementing
+        update_res = self.client.post(
+            reverse('update_cart', args=[self.food.id]),
+            {'action': 'increase'},
+            follow=True,
+        )
+        self.assertEqual(update_res.status_code, 200)
+        cart = self.client.session.get('cart', {})
+        self.assertNotIn(str(self.food.id), cart)
+        self.assertIn(str(second_food.id), cart)
+
+        # Simulate stale session cart containing an unavailable item at checkout time
+        session = self.client.session
+        session['cart'][str(self.food.id)] = {
+            'name': self.food.name,
+            'price': str(self.food.price),
+            'image_url': self.food.image_url,
+            'is_veg': self.food.is_veg,
+            'quantity': 1,
+        }
+        session.save()
+
+        checkout_data = {
+            'customer_name': 'Test User',
+            'customer_email': 'cust@test.com',
+            'customer_phone': '9876543210',
+            'delivery_address': '123 Test St',
+            'delivery_city': 'Testville',
+            'delivery_notes': '',
+            'payment_method': 'COD',
+        }
+        checkout_res = self.client.post(reverse('checkout'), checkout_data)
+        self.assertEqual(checkout_res.status_code, 302)
+        self.assertEqual(checkout_res.url, reverse('cart'))
+        # Order must NOT be created with unavailable food item
+        self.assertEqual(Order.objects.count(), 0)
+        self.assertNotIn(str(self.food.id), self.client.session.get('cart', {}))
+
+    def test_toggling_availability_preserves_orders_invoices_and_reports(self):
+        self.client.login(username='testcust', password='password123')
+        self.client.post(reverse('add_to_cart', args=[self.food.id]), {'quantity': 2})
+        self.client.post(reverse('checkout'), {
+            'customer_name': 'Test User',
+            'customer_email': 'cust@test.com',
+            'customer_phone': '9876543210',
+            'delivery_address': '123 Test St',
+            'delivery_city': 'Testville',
+            'delivery_notes': '',
+            'payment_method': 'UPI',
+        })
+        order = Order.objects.get(user=self.customer)
+        order.order_status = 'DELIVERED'
+        order.save()
+
+        # Admin marks Test Pizza unavailable
+        self.client.login(username='testadmin', password='password123')
+        self.client.post(reverse('admin_food_toggle_availability', args=[self.food.id]))
+        self.food.refresh_from_db()
+        self.assertFalse(self.food.is_available)
+
+        # Food record and all details remain intact in DB
+        self.assertTrue(FoodItem.objects.filter(pk=self.food.pk).exists())
+        self.assertEqual(self.food.description, 'Cheesy test pizza')
+
+        # Previous order, invoice, kitchen slip, and reports remain completely intact
+        order.refresh_from_db()
+        self.assertEqual(order.total_amount, Decimal('598.00'))
+        self.assertEqual(order.items.first().food_item_id, self.food.pk)
+
+        invoice_res = self.client.get(reverse('order_invoice', args=[order.order_number]))
+        self.assertEqual(invoice_res.status_code, 200)
+        self.assertContains(invoice_res, 'Test Pizza')
+        self.assertContains(invoice_res, '598.00')
+
+        reports_res = self.client.get(reverse('admin_reports'))
+        self.assertEqual(reports_res.status_code, 200)
+        self.assertEqual(reports_res.context['total_sales'], Decimal('598.00'))
+        self.assertEqual(list(reports_res.context['top_dishes'])[0]['food_name'], 'Test Pizza')
+        self.assertEqual(list(reports_res.context['category_sales'])[0]['food_item__category__name'], 'Pizzas')
+
+        # Customer order history & detail still show the past order
+        self.client.login(username='testcust', password='password123')
+        hist_res = self.client.get(reverse('order_history'))
+        self.assertContains(hist_res, order.order_number)
+        self.assertContains(hist_res, 'Test Pizza')
+        detail_res = self.client.get(reverse('order_detail', args=[order.order_number]))
+        self.assertContains(detail_res, 'Test Pizza')
 
     # ==================================================================
     # Tests for the normalized (3NF) schema
@@ -463,10 +649,25 @@ class FoodMartTests(TestCase):
 
     def test_reservation_guest_count_cannot_exceed_table_capacity(self):
         self.client.login(username='testcust', password='password123')
+        # Exceeding selected table capacity (4) is rejected on guest_count
         response = self.client.post(reverse('table_reservation'), self._reservation_data(guest_count=6))
         self.assertEqual(response.status_code, 200)
-        self.assertTrue(response.context['form'].errors)
+        self.assertTrue(response.context['form'].has_error('guest_count'))
         self.assertEqual(TableReservation.objects.count(), 0)
+
+        # Exceeding largest active table capacity even with no table selected is rejected
+        response_auto = self.client.post(
+            reverse('table_reservation'),
+            self._reservation_data(table='', guest_count=6),
+        )
+        self.assertEqual(response_auto.status_code, 200)
+        self.assertTrue(response_auto.context['form'].has_error('guest_count'))
+        self.assertEqual(TableReservation.objects.count(), 0)
+
+        # Page exposes table capacity metadata and max guest attribute
+        get_res = self.client.get(reverse('table_reservation'))
+        self.assertEqual(get_res.context['form'].fields['guest_count'].widget.attrs['max'], 4)
+        self.assertEqual(get_res.context['tables_meta'][0]['capacity'], 4)
 
     def test_database_blocks_duplicate_active_slot_and_zero_quantity(self):
         slot = dict(
@@ -519,3 +720,238 @@ class FoodMartTests(TestCase):
         row = next(c for c in response.context['customers'] if c.pk == self.customer.pk)
         self.assertEqual(row.order_count, 2)
         self.assertEqual(row.reservation_count, 1)
+
+    def test_admin_approved_reservation_shows_table_as_reserved(self):
+        # Customer reserves a table -> initially PENDING, so table is not yet marked Reserved
+        self.client.login(username='testcust', password='password123')
+        self.client.post(reverse('table_reservation'), self._reservation_data())
+        res = TableReservation.objects.get(user=self.customer, table=self.table)
+        self.assertEqual(res.status, 'PENDING')
+
+        page_before = self.client.get(reverse('table_reservation'))
+        self.assertEqual(page_before.status_code, 200)
+        status_before = next(ts for ts in page_before.context['table_statuses'] if ts['table'].pk == self.table.pk)
+        self.assertFalse(status_before['is_reserved'])
+        self.assertEqual(page_before.context['confirmed_reservations_data'], [])
+
+        # Admin approves the reservation -> table is now shown as Reserved
+        self.client.login(username='testadmin', password='password123')
+        approve_res = self.client.post(
+            reverse('admin_reservation_update_status', args=[res.pk, 'CONFIRMED']),
+            follow=True,
+        )
+        self.assertEqual(approve_res.status_code, 200)
+        res.refresh_from_db()
+        self.assertEqual(res.status, 'CONFIRMED')
+
+        admin_list = self.client.get(reverse('admin_reservation_list'))
+        admin_table_status = next(ts for ts in admin_list.context['table_statuses'] if ts['table'].pk == self.table.pk)
+        self.assertTrue(admin_table_status['is_reserved'])
+        self.assertContains(admin_list, 'Reserved')
+
+        admin_dash = self.client.get(reverse('admin_dashboard'))
+        self.assertContains(admin_dash, 'Reserved')
+
+        # Customer views see the table as Reserved
+        self.client.login(username='testcust', password='password123')
+        page_after = self.client.get(reverse('table_reservation'))
+        status_after = next(ts for ts in page_after.context['table_statuses'] if ts['table'].pk == self.table.pk)
+        self.assertTrue(status_after['is_reserved'])
+        self.assertEqual(len(page_after.context['confirmed_reservations_data']), 1)
+        self.assertContains(page_after, 'Reserved')
+
+        history_res = self.client.get(reverse('reservation_history'))
+        self.assertContains(history_res, 'Reserved')
+
+        # Once completed, the table becomes Available again
+        self.client.login(username='testadmin', password='password123')
+        self.client.post(reverse('admin_reservation_update_status', args=[res.pk, 'COMPLETED']))
+        page_done = self.client.get(reverse('table_reservation'))
+        status_done = next(ts for ts in page_done.context['table_statuses'] if ts['table'].pk == self.table.pk)
+        self.assertFalse(status_done['is_reserved'])
+
+    def test_delivery_time_calculated_and_updated_on_delivery(self):
+        # 1. Checkout calculates ETA from food prep_time_min/max + transit
+        self.food.prep_time_min = 10
+        self.food.prep_time_max = 15
+        self.food.save()
+
+        self.client.login(username='testcust', password='password123')
+        self.client.post(reverse('add_to_cart', args=[self.food.id]), {'quantity': 1})
+        self.client.post(reverse('checkout'), {
+            'customer_name': 'Test User',
+            'customer_email': 'cust@test.com',
+            'customer_phone': '9876543210',
+            'delivery_address': '123 Test St',
+            'delivery_city': 'Testville',
+            'delivery_notes': '',
+            'payment_method': 'COD',
+        })
+        order = Order.objects.get(user=self.customer)
+        self.assertEqual(order.estimated_delivery_time, '25 - 35 mins')
+
+        # 2. Admin marks OUT_FOR_DELIVERY without editing estimated_delivery_time -> auto-updates
+        self.client.login(username='testadmin', password='password123')
+        self.client.post(reverse('admin_order_detail', args=[order.pk]), {
+            'order_status': 'OUT_FOR_DELIVERY',
+            'payment_status': 'PENDING',
+            'delivery_person_name': '',
+            'delivery_person_phone': '',
+            'estimated_delivery_time': order.estimated_delivery_time,
+        })
+        order.refresh_from_db()
+        self.assertEqual(order.estimated_delivery_time, '10 - 20 mins')
+
+        # 3. Admin marks DELIVERED without editing estimated_delivery_time -> auto-updates to actual delivered time
+        Order.objects.filter(pk=order.pk).update(created_at=timezone.now() - datetime.timedelta(minutes=22))
+        order.refresh_from_db()
+        self.client.post(reverse('admin_order_detail', args=[order.pk]), {
+            'order_status': 'DELIVERED',
+            'payment_status': 'SUCCESS',
+            'delivery_person_name': '',
+            'delivery_person_phone': '',
+            'estimated_delivery_time': order.estimated_delivery_time,
+        })
+        order.refresh_from_db()
+        self.assertEqual(order.estimated_delivery_time, 'Delivered in 22 mins')
+
+        detail_res = self.client.get(reverse('order_detail', args=[order.order_number]))
+        self.assertContains(detail_res, 'Delivery Time')
+        self.assertContains(detail_res, 'Delivered in 22 mins')
+        self.assertNotContains(detail_res, 'On Schedule')
+
+        # 4. Existing already-delivered orders with stale default "30 - 45 mins" also display actual delivered time
+        stale = self._make_order(status='CONFIRMED')
+        Order.objects.filter(pk=stale.pk).update(
+            order_status='DELIVERED',
+            estimated_delivery_time='30 - 45 mins',
+            created_at=timezone.now() - datetime.timedelta(minutes=18),
+            updated_at=timezone.now(),
+        )
+        stale.refresh_from_db()
+        self.assertEqual(stale.delivery_time_display, 'Delivered in 18 mins')
+
+    def test_admin_food_stock_management_and_auto_out_of_stock(self):
+        self.client.login(username='testadmin', password='password123')
+
+        # 1. Admin creates a dish with stock_quantity, min and max order quantities
+        create_res = self.client.post(reverse('admin_food_add'), {
+            'name': 'Chef Thali',
+            'category': self.category.id,
+            'price': '240.00',
+            'description': 'Royal thali',
+            'image_url': '',
+            'stock_quantity': 4,
+            'minimum_order_quantity': 2,
+            'maximum_order_quantity': 5,
+            'is_veg': 'on',
+            'is_available': 'on',
+            'preparation_time': '20-25 mins',
+            'calories': '650 kcal',
+        }, follow=True)
+        self.assertEqual(create_res.status_code, 200)
+        thali = FoodItem.objects.get(name='Chef Thali')
+        self.assertEqual(thali.stock_quantity, 4)
+        self.assertEqual(thali.minimum_order_quantity, 2)
+        self.assertEqual(thali.maximum_order_quantity, 5)
+        self.assertTrue(thali.is_available)
+
+        # Admin food list displays stock quantity and order limits
+        list_res = self.client.get(reverse('admin_food_list'))
+        self.assertContains(list_res, 'Chef Thali')
+        self.assertContains(list_res, 'Order Qty: 2–5')
+
+        # 2. Setting stock_quantity to 0 via admin stock update automatically marks Out of Stock
+        zero_res = self.client.post(
+            reverse('admin_food_update_stock', args=[thali.pk]),
+            {'stock_quantity': 0},
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(zero_res.status_code, 200)
+        zero_data = zero_res.json()
+        self.assertTrue(zero_data['success'])
+        self.assertEqual(zero_data['stock_quantity'], 0)
+        self.assertFalse(zero_data['is_available'])
+        self.assertEqual(zero_data['status_label'], 'Out of Stock')
+        thali.refresh_from_db()
+        self.assertEqual(thali.stock_quantity, 0)
+        self.assertFalse(thali.is_available)
+
+        # Cannot mark Available while stock is 0
+        toggle_err = self.client.post(
+            reverse('admin_food_toggle_availability', args=[thali.pk]),
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(toggle_err.status_code, 400)
+        self.assertFalse(toggle_err.json()['success'])
+
+        # 3. Admin adds stock back and marks Available
+        self.client.post(reverse('admin_food_update_stock', args=[thali.pk]), {'stock_quantity': 3})
+        self.client.post(reverse('admin_food_toggle_availability', args=[thali.pk]))
+        thali.refresh_from_db()
+        self.assertEqual(thali.stock_quantity, 3)
+        self.assertTrue(thali.is_available)
+
+        # 4. FoodItemForm rejects max < min
+        bad_form = FoodItemForm({
+            'name': 'Bad Qty', 'category': self.category.id, 'price': '100.00',
+            'description': 'x', 'stock_quantity': 10,
+            'minimum_order_quantity': 5, 'maximum_order_quantity': 2,
+            'preparation_time': '10 mins', 'calories': '',
+        })
+        self.assertFalse(bad_form.is_valid())
+        self.assertIn('maximum_order_quantity', bad_form.errors)
+
+    def test_stock_and_order_quantity_limits_enforced_and_order_history_preserved(self):
+        dish = FoodItem.objects.create(
+            category=self.category,
+            name='Limited Burger',
+            description='Special burger',
+            price=Decimal('180.00'),
+            stock_quantity=3,
+            minimum_order_quantity=2,
+            maximum_order_quantity=4,
+            is_available=True,
+        )
+        self.client.login(username='testcust', password='password123')
+
+        # Below minimum_order_quantity (1 < 2) is rejected
+        low_res = self.client.post(
+            reverse('add_to_cart', args=[dish.pk]),
+            {'quantity': 1},
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(low_res.status_code, 400)
+        self.assertNotIn(str(dish.pk), self.client.session.get('cart', {}))
+
+        # Above stock_quantity (4 > 3) is rejected
+        high_res = self.client.post(
+            reverse('add_to_cart', args=[dish.pk]),
+            {'quantity': 4},
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(high_res.status_code, 400)
+
+        # Valid qty (3) -> checkout consumes remaining stock and auto-marks Out of Stock
+        ok_res = self.client.post(reverse('add_to_cart', args=[dish.pk]), {'quantity': 3})
+        self.assertEqual(ok_res.status_code, 302)
+        self.client.post(reverse('checkout'), {
+            'customer_name': 'Test User',
+            'customer_email': 'cust@test.com',
+            'customer_phone': '9876543210',
+            'delivery_address': '123 Test St',
+            'delivery_city': 'Testville',
+            'delivery_notes': '',
+            'payment_method': 'COD',
+        })
+        dish.refresh_from_db()
+        self.assertEqual(dish.stock_quantity, 0)
+        self.assertFalse(dish.is_available)
+
+        # Food item associated with orders cannot be permanently deleted, preserving order history
+        with self.assertRaises(ProtectedError):
+            dish.delete()
+        self.assertTrue(FoodItem.objects.filter(pk=dish.pk).exists())
+        order = Order.objects.get(user=self.customer)
+        self.assertEqual(order.items.first().food_item_id, dish.pk)
+        self.assertContains(self.client.get(reverse('order_history')), 'Limited Burger')

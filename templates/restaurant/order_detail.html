@@ -131,9 +131,15 @@
 
                 <div class="flex items-center space-x-3.5 sm:justify-end">
                     <div class="text-left sm:text-right">
-                        <p class="text-xs text-gray-400 font-bold uppercase">Estimated Time</p>
-                        <p class="text-base font-black text-gray-900">{{ order.estimated_delivery_time|default:"30 - 45 mins" }}</p>
-                        <p class="text-[10px] text-green-600 font-bold">On Schedule</p>
+                        {% if order.order_status == 'DELIVERED' %}
+                            <p class="text-xs text-gray-400 font-bold uppercase">Delivery Time</p>
+                            <p class="text-base font-black text-gray-900">{{ order.delivery_time_display }}</p>
+                            <p class="text-[10px] text-green-600 font-bold">Delivered</p>
+                        {% else %}
+                            <p class="text-xs text-gray-400 font-bold uppercase">Estimated Time</p>
+                            <p class="text-base font-black text-gray-900">{{ order.delivery_time_display }}</p>
+                            <p class="text-[10px] text-green-600 font-bold">On Schedule</p>
+                        {% endif %}
                     </div>
                 </div>
             </div>

@@ -154,7 +154,7 @@
 
                         <form action="{% url 'add_to_cart' item.pk %}" method="POST" class="flex items-center space-x-2">
                             {% csrf_token %}
-                            <input type="hidden" name="quantity" value="1">
+                            <input type="hidden" name="quantity" value="{{ item.minimum_order_quantity }}">
                             <button type="submit" class="bg-brand-50 hover:bg-brand-600 text-brand-700 hover:text-white font-bold text-sm px-4 py-2.5 rounded-xl border border-brand-200 hover:border-transparent transition flex items-center space-x-1.5 shadow-sm">
                                 <i class="fa-solid fa-cart-plus text-xs"></i>
                                 <span>Add</span>

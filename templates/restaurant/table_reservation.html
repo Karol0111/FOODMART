@@ -29,6 +29,14 @@
                 <form method="POST" action="{% url 'table_reservation' %}" class="space-y-6">
                     {% csrf_token %}
 
+                    {% if form.non_field_errors %}
+                        <div class="p-4 rounded-2xl bg-red-50 border border-red-200 text-xs text-red-700 font-semibold space-y-1">
+                            {% for err in form.non_field_errors %}
+                                <p><i class="fa-solid fa-circle-exclamation mr-1.5"></i>{{ err }}</p>
+                            {% endfor %}
+                        </div>
+                    {% endif %}
+
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
                             <label class="block text-xs font-bold uppercase tracking-wider text-gray-700 mb-1.5">Full Name *</label>
@@ -66,12 +74,16 @@
                             <label class="block text-xs font-bold uppercase tracking-wider text-gray-700 mb-1.5">No. of Guests *</label>
                             {{ form.guest_count }}
                             {% if form.guest_count.errors %}<p class="text-xs text-red-500 mt-1">{{ form.guest_count.errors.0 }}</p>{% endif %}
+                            <p id="guestCapacityError" class="text-xs text-red-500 mt-1 hidden"></p>
+                            <p id="guestCapacityHint" class="text-[11px] text-gray-400 mt-1"></p>
                         </div>
                     </div>
 
                     <div>
                         <label class="block text-xs font-bold uppercase tracking-wider text-gray-700 mb-1.5">Select Preferred Table / Section (Optional)</label>
                         {{ form.table }}
+                        {% if form.table.errors %}<p class="text-xs text-red-500 mt-1">{{ form.table.errors.0 }}</p>{% endif %}
+                        <p id="tableCapacityNotice" class="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 mt-1.5 hidden"></p>
                         <p class="text-[11px] text-gray-400 mt-1">If unassigned, the restaurant will allocate the best available table for your party size.</p>
                     </div>
 
@@ -91,6 +103,45 @@
 
         <!-- Seating Ambiance & Policies (Right 5 cols) -->
         <div class="lg:col-span-5 space-y-6">
+
+            <!-- Live Dining Table Status -->
+            <div class="bg-white rounded-3xl border border-gray-100 shadow-sm p-6 sm:p-8 space-y-4">
+                <div class="flex items-center justify-between border-b border-gray-100 pb-3">
+                    <div>
+                        <h3 class="text-base font-bold text-gray-900">Dining Table Status</h3>
+                        <p id="tableStatusSubtitle" class="text-[11px] text-gray-400 mt-0.5">Approved reservations mark tables as Reserved</p>
+                    </div>
+                    <span class="text-[11px] font-semibold text-gray-500">{{ table_statuses|length }} Tables</span>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    {% for ts in table_statuses %}
+                        <div id="table-status-card-{{ ts.table.id }}"
+                             data-table-id="{{ ts.table.id }}"
+                             class="p-3.5 rounded-2xl border transition {% if ts.is_reserved %}bg-rose-50/70 border-rose-200{% else %}bg-emerald-50/50 border-emerald-200/80{% endif %}">
+                            <div class="flex items-center justify-between gap-2">
+                                <span class="font-black text-gray-900 text-sm">Table {{ ts.table.table_number }}</span>
+                                <span id="table-status-badge-{{ ts.table.id }}"
+                                      class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider {% if ts.is_reserved %}bg-rose-100 text-rose-700{% else %}bg-emerald-100 text-emerald-800{% endif %}">
+                                    {% if ts.is_reserved %}Reserved{% else %}Available{% endif %}
+                                </span>
+                            </div>
+                            <p class="text-[11px] text-gray-600 mt-1">{{ ts.table.capacity }} Guests • {{ ts.table.location }}</p>
+                            <p id="table-status-slots-{{ ts.table.id }}" class="text-[10px] font-semibold mt-1.5 {% if ts.is_reserved %}text-rose-700{% else %}text-emerald-700{% endif %}">
+                                {% if ts.is_reserved %}
+                                    {% for r in ts.reservations %}
+                                        {{ r.reservation_date|date:"M d" }} at {{ r.reservation_time|time:"g:i A" }}{% if not forloop.last %} • {% endif %}
+                                    {% endfor %}
+                                {% else %}
+                                    Ready to book
+                                {% endif %}
+                            </p>
+                        </div>
+                    {% empty %}
+                        <p class="col-span-full text-center text-gray-400 py-4">No dining tables configured.</p>
+                    {% endfor %}
+                </div>
+            </div>
             
             <!-- Table Ambiance Options -->
             <div class="bg-white rounded-3xl border border-gray-100 shadow-sm p-6 sm:p-8 space-y-5">
@@ -156,4 +207,208 @@
 
     </div>
 </div>
+
+{{ confirmed_reservations_data|json_script:"confirmed-reservations-data" }}
+{{ tables_meta|json_script:"tables-meta-data" }}
+<script>
+(function() {
+    const dataEl = document.getElementById('confirmed-reservations-data');
+    const tablesEl = document.getElementById('tables-meta-data');
+    if (!dataEl || !tablesEl) return;
+
+    const confirmedReservations = JSON.parse(dataEl.textContent || '[]');
+    const tablesMeta = JSON.parse(tablesEl.textContent || '[]');
+    const tableById = Object.fromEntries(tablesMeta.map(t => [t.id, t]));
+    const maxOverallCapacity = tablesMeta.reduce((maxCap, t) => Math.max(maxCap, t.capacity), 0);
+
+    const dateInput = document.getElementById('id_reservation_date');
+    const timeInput = document.getElementById('id_reservation_time');
+    const guestInput = document.getElementById('id_guest_count');
+    const tableSelect = document.getElementById('id_table');
+    const form = tableSelect ? tableSelect.closest('form') : null;
+    const subtitleEl = document.getElementById('tableStatusSubtitle');
+    const guestErrorEl = document.getElementById('guestCapacityError');
+    const guestHintEl = document.getElementById('guestCapacityHint');
+    const tableNoticeEl = document.getElementById('tableCapacityNotice');
+    if (!tableSelect) return;
+
+    // Store original option labels so we can re-render cleanly when date/time/guests change.
+    Array.from(tableSelect.options).forEach(opt => {
+        if (!opt.dataset.baseLabel) opt.dataset.baseLabel = opt.textContent;
+    });
+
+    function showTableNotice(msg) {
+        if (!tableNoticeEl) return;
+        if (msg) {
+            tableNoticeEl.textContent = msg;
+            tableNoticeEl.classList.remove('hidden');
+        } else {
+            tableNoticeEl.textContent = '';
+            tableNoticeEl.classList.add('hidden');
+        }
+    }
+
+    function updateGuestConstraint() {
+        if (!guestInput) return true;
+        const guestCount = parseInt(guestInput.value, 10);
+        const selectedTable = tableSelect.value ? tableById[parseInt(tableSelect.value, 10)] : null;
+        const effectiveMax = selectedTable ? selectedTable.capacity : (maxOverallCapacity || 20);
+
+        guestInput.max = effectiveMax;
+        if (guestHintEl) {
+            guestHintEl.textContent = selectedTable
+                ? `Table ${selectedTable.table_number} accommodates up to ${selectedTable.capacity} guests.`
+                : (maxOverallCapacity ? `Max single-table capacity: ${maxOverallCapacity} guests.` : '');
+        }
+
+        let errMsg = '';
+        if (!Number.isNaN(guestCount) && guestCount > effectiveMax) {
+            errMsg = selectedTable
+                ? `Table ${selectedTable.table_number} can accommodate at most ${selectedTable.capacity} guests.`
+                : `No single table can accommodate more than ${effectiveMax} guests.`;
+        }
+
+        guestInput.setCustomValidity(errMsg);
+        if (guestErrorEl) {
+            if (errMsg) {
+                guestErrorEl.textContent = errMsg;
+                guestErrorEl.classList.remove('hidden');
+            } else {
+                guestErrorEl.textContent = '';
+                guestErrorEl.classList.add('hidden');
+            }
+        }
+        return !errMsg;
+    }
+
+    function refreshTableStatuses() {
+        const selectedDate = dateInput ? dateInput.value : '';
+        const selectedTime = timeInput ? timeInput.value.slice(0, 5) : '';
+        const guestCount = guestInput ? parseInt(guestInput.value, 10) : NaN;
+        const hasGuestCount = !Number.isNaN(guestCount) && guestCount > 0;
+
+        if (subtitleEl) {
+            if (selectedDate && selectedTime) {
+                subtitleEl.textContent = `Showing availability for ${selectedDate} at ${selectedTime}`;
+            } else if (selectedDate) {
+                subtitleEl.textContent = `Showing approved reservations for ${selectedDate}`;
+            } else {
+                subtitleEl.textContent = 'Approved reservations mark tables as Reserved';
+            }
+        }
+
+        document.querySelectorAll('[data-table-id]').forEach(card => {
+            const tableId = parseInt(card.dataset.tableId, 10);
+            const tableMeta = tableById[tableId];
+            const allForTable = confirmedReservations.filter(r => r.table_id === tableId);
+            let matching = allForTable;
+            if (selectedDate && selectedTime) {
+                matching = allForTable.filter(r => r.date === selectedDate && r.time === selectedTime);
+            } else if (selectedDate) {
+                matching = allForTable.filter(r => r.date === selectedDate);
+            }
+
+            const isReserved = matching.length > 0;
+            const tooSmall = hasGuestCount && tableMeta && guestCount > tableMeta.capacity;
+            const badge = document.getElementById(`table-status-badge-${tableId}`);
+            const slots = document.getElementById(`table-status-slots-${tableId}`);
+
+            card.className = `p-3.5 rounded-2xl border transition ${
+                isReserved
+                    ? 'bg-rose-50/70 border-rose-200'
+                    : (tooSmall ? 'bg-gray-50 border-gray-200 opacity-75' : 'bg-emerald-50/50 border-emerald-200/80')
+            }`;
+            if (badge) {
+                if (isReserved) {
+                    badge.textContent = 'Reserved';
+                    badge.className = 'px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-rose-100 text-rose-700';
+                } else if (tooSmall) {
+                    badge.textContent = `Max ${tableMeta.capacity}`;
+                    badge.className = 'px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-gray-200 text-gray-700';
+                } else {
+                    badge.textContent = 'Available';
+                    badge.className = 'px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-100 text-emerald-800';
+                }
+            }
+            if (slots) {
+                slots.className = `text-[10px] font-semibold mt-1.5 ${
+                    isReserved ? 'text-rose-700' : (tooSmall ? 'text-gray-500' : 'text-emerald-700')
+                }`;
+                if (isReserved) {
+                    slots.textContent = matching.map(r => `${r.date_display} at ${r.time_display}`).join(' • ');
+                } else if (tooSmall) {
+                    slots.textContent = `Seats up to ${tableMeta.capacity} guests`;
+                } else {
+                    slots.textContent = 'Ready to book';
+                }
+            }
+        });
+
+        let clearedReason = '';
+        Array.from(tableSelect.options).forEach(opt => {
+            if (!opt.value) return;
+            const tableId = parseInt(opt.value, 10);
+            const tableMeta = tableById[tableId];
+            const allForTable = confirmedReservations.filter(r => r.table_id === tableId);
+            const tooSmall = hasGuestCount && tableMeta && guestCount > tableMeta.capacity;
+
+            let slotBooked = false;
+            let statusNotes = [];
+            if (selectedDate && selectedTime) {
+                slotBooked = allForTable.some(r => r.date === selectedDate && r.time === selectedTime);
+                if (slotBooked) statusNotes.push('Reserved');
+            } else if (selectedDate) {
+                const dayBookings = allForTable.filter(r => r.date === selectedDate);
+                if (dayBookings.length > 0) {
+                    statusNotes.push(`Reserved at ${dayBookings.map(r => r.time_display).join(', ')}`);
+                }
+            } else if (allForTable.length > 0) {
+                statusNotes.push('Reserved');
+            }
+
+            if (tooSmall) {
+                statusNotes.push(`Max ${tableMeta.capacity} Guests`);
+            }
+
+            opt.disabled = slotBooked || tooSmall;
+            opt.textContent = statusNotes.length > 0
+                ? `${opt.dataset.baseLabel} — ${statusNotes.join(' • ')}`
+                : opt.dataset.baseLabel;
+
+            if (opt.selected && opt.disabled) {
+                opt.selected = false;
+                if (tooSmall) {
+                    clearedReason = `Table ${tableMeta.table_number} seats at most ${tableMeta.capacity} guests. Please choose a larger table for ${guestCount} guests.`;
+                } else if (slotBooked) {
+                    clearedReason = `Table ${tableMeta.table_number} is already reserved for the selected date and time.`;
+                }
+            }
+        });
+
+        showTableNotice(clearedReason);
+        updateGuestConstraint();
+    }
+
+    if (dateInput) dateInput.addEventListener('change', refreshTableStatuses);
+    if (timeInput) timeInput.addEventListener('change', refreshTableStatuses);
+    if (guestInput) {
+        guestInput.addEventListener('input', refreshTableStatuses);
+        guestInput.addEventListener('change', refreshTableStatuses);
+    }
+    tableSelect.addEventListener('change', () => {
+        showTableNotice('');
+        updateGuestConstraint();
+    });
+    if (form) {
+        form.addEventListener('submit', (e) => {
+            if (!updateGuestConstraint()) {
+                e.preventDefault();
+                guestInput.reportValidity();
+            }
+        });
+    }
+
+    refreshTableStatuses();
+})();
+</script>
 {% endblock %}

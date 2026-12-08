@@ -2,6 +2,7 @@ import datetime
 import re
 from django import forms
 from django.contrib.auth.models import User
+from django.db.models import Max
 from django.utils import timezone
 from .models import (
     FoodItem, Category, RestaurantTable, TableReservation, Order, CustomerProfile,
@@ -133,6 +134,14 @@ class TableReservationForm(forms.ModelForm):
             'special_requests': forms.Textarea(attrs={'class': 'w-full px-4 py-2.5 rounded-lg border border-gray-300 focus:ring-2 focus:ring-amber-500 focus:border-amber-500 outline-none', 'rows': 2, 'placeholder': 'Any dietary restrictions, birthday/anniversary decor, quiet spot, etc.'}),
         }
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        active_tables = RestaurantTable.objects.filter(is_active=True)
+        self.fields['table'].queryset = active_tables
+        max_capacity = active_tables.aggregate(Max('capacity'))['capacity__max']
+        if max_capacity:
+            self.fields['guest_count'].widget.attrs['max'] = max_capacity
+
     def clean_customer_email(self):
         email = self.cleaned_data.get('customer_email', '')
         return validate_email_format(email)
@@ -152,6 +161,21 @@ class TableReservationForm(forms.ModelForm):
         table = cleaned.get('table')
         res_date = cleaned.get('reservation_date')
         res_time = cleaned.get('reservation_time')
+        guest_count = cleaned.get('guest_count')
+
+        if table and guest_count and guest_count > table.capacity:
+            self.add_error(
+                'guest_count',
+                f"Table {table.table_number} can accommodate at most {table.capacity} guests."
+            )
+        elif not table and guest_count:
+            max_capacity = RestaurantTable.objects.filter(is_active=True).aggregate(Max('capacity'))['capacity__max']
+            if max_capacity is not None and guest_count > max_capacity:
+                self.add_error(
+                    'guest_count',
+                    f"Maximum single-table capacity is {max_capacity} guests."
+                )
+
         if table and res_date and res_time:
             clash = TableReservation.objects.filter(
                 table=table, reservation_date=res_date, reservation_time=res_time
@@ -179,17 +203,28 @@ class FoodItemForm(forms.ModelForm):
         widget=forms.TextInput(attrs={'class': 'w-full px-4 py-2 rounded-lg border border-gray-300 focus:ring-2 focus:ring-amber-500 outline-none', 'placeholder': 'e.g. 450 kcal'}),
     )
 
-    field_order = ['name', 'category', 'price', 'description', 'image_url', 'is_veg', 'is_available', 'is_featured', 'preparation_time', 'calories']
+    field_order = [
+        'name', 'category', 'price', 'description', 'image_url',
+        'stock_quantity', 'minimum_order_quantity', 'maximum_order_quantity',
+        'is_veg', 'is_available', 'is_featured', 'preparation_time', 'calories',
+    ]
 
     class Meta:
         model = FoodItem
-        fields = ['name', 'category', 'price', 'description', 'image_url', 'is_veg', 'is_available', 'is_featured']
+        fields = [
+            'name', 'category', 'price', 'description', 'image_url',
+            'stock_quantity', 'minimum_order_quantity', 'maximum_order_quantity',
+            'is_veg', 'is_available', 'is_featured',
+        ]
         widgets = {
             'name': forms.TextInput(attrs={'class': 'w-full px-4 py-2 rounded-lg border border-gray-300 focus:ring-2 focus:ring-amber-500 outline-none'}),
             'category': forms.Select(attrs={'class': 'w-full px-4 py-2 rounded-lg border border-gray-300 focus:ring-2 focus:ring-amber-500 outline-none bg-white'}),
             'price': forms.NumberInput(attrs={'class': 'w-full px-4 py-2 rounded-lg border border-gray-300 focus:ring-2 focus:ring-amber-500 outline-none', 'step': '0.01'}),
             'description': forms.Textarea(attrs={'class': 'w-full px-4 py-2 rounded-lg border border-gray-300 focus:ring-2 focus:ring-amber-500 outline-none', 'rows': 3}),
             'image_url': forms.URLInput(attrs={'class': 'w-full px-4 py-2 rounded-lg border border-gray-300 focus:ring-2 focus:ring-amber-500 outline-none', 'placeholder': 'https://images.unsplash.com/...'}),
+            'stock_quantity': forms.NumberInput(attrs={'class': 'w-full px-4 py-2 rounded-lg border border-gray-300 focus:ring-2 focus:ring-amber-500 outline-none', 'min': 0}),
+            'minimum_order_quantity': forms.NumberInput(attrs={'class': 'w-full px-4 py-2 rounded-lg border border-gray-300 focus:ring-2 focus:ring-amber-500 outline-none', 'min': 1}),
+            'maximum_order_quantity': forms.NumberInput(attrs={'class': 'w-full px-4 py-2 rounded-lg border border-gray-300 focus:ring-2 focus:ring-amber-500 outline-none', 'min': 1}),
             'is_veg': forms.CheckboxInput(attrs={'class': 'w-5 h-5 text-amber-600 rounded'}),
             'is_available': forms.CheckboxInput(attrs={'class': 'w-5 h-5 text-amber-600 rounded'}),
             'is_featured': forms.CheckboxInput(attrs={'class': 'w-5 h-5 text-amber-600 rounded'}),
@@ -199,6 +234,46 @@ class FoodItemForm(forms.ModelForm):
         super().__init__(*args, **kwargs)
         self.initial.setdefault('preparation_time', self.instance.preparation_time)
         self.initial.setdefault('calories', self.instance.calories)
+        for fname in ('stock_quantity', 'minimum_order_quantity', 'maximum_order_quantity'):
+            self.fields[fname].required = False
+
+    def clean_stock_quantity(self):
+        val = self.cleaned_data.get('stock_quantity')
+        if val is None:
+            return self.instance.stock_quantity if self.instance.pk else 50
+        if val < 0:
+            raise forms.ValidationError("Stock quantity cannot be negative.")
+        return val
+
+    def clean_minimum_order_quantity(self):
+        val = self.cleaned_data.get('minimum_order_quantity')
+        if val is None:
+            return self.instance.minimum_order_quantity if self.instance.pk else 1
+        if val < 1:
+            raise forms.ValidationError("Minimum order quantity must be at least 1.")
+        return val
+
+    def clean_maximum_order_quantity(self):
+        val = self.cleaned_data.get('maximum_order_quantity')
+        if val is None:
+            return self.instance.maximum_order_quantity if self.instance.pk else 10
+        if val < 1:
+            raise forms.ValidationError("Maximum order quantity must be at least 1.")
+        return val
+
+    def clean(self):
+        cleaned = super().clean()
+        min_qty = cleaned.get('minimum_order_quantity')
+        max_qty = cleaned.get('maximum_order_quantity')
+        stock = cleaned.get('stock_quantity')
+        if min_qty is not None and max_qty is not None and max_qty < min_qty:
+            self.add_error(
+                'maximum_order_quantity',
+                "Maximum order quantity cannot be less than minimum order quantity.",
+            )
+        if stock == 0:
+            cleaned['is_available'] = False
+        return cleaned
 
     def clean_preparation_time(self):
         text = (self.cleaned_data.get('preparation_time') or '').strip()
@@ -293,6 +368,7 @@ class OrderAdminUpdateForm(forms.ModelForm):
             self.initial.setdefault('payment_status', self.instance.payment_status)
             self.initial.setdefault('delivery_person_name', self.instance.delivery_person_name)
             self.initial.setdefault('delivery_person_phone', self.instance.delivery_person_phone)
+            self.initial['estimated_delivery_time'] = self.instance.delivery_time_display
 
     def clean_delivery_person_phone(self):
         phone = self.cleaned_data.get('delivery_person_phone', '')
@@ -323,6 +399,8 @@ class OrderAdminUpdateForm(forms.ModelForm):
             order.delivery_partner = partner
         else:
             order.delivery_partner = None
+        if 'order_status' in self.changed_data and 'estimated_delivery_time' not in self.changed_data:
+            order.estimated_delivery_time = order.calculate_estimated_delivery_time(stage=order.order_status)
         if commit:
             order.save()
             self.sync_payment(order)
